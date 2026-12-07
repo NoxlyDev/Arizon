@@ -55,7 +55,9 @@ pub(super) fn synchronous_startup(options: &Options) -> bool {
         || options.frames.is_some()
         || options.world_frames.is_some()
         || options.benchmark.is_some()
-        || options.control.is_some()
+        // Android has one event loop, owned by android_main: the control socket
+        // runs on the loading path there instead of forcing a second loop.
+        || (options.control.is_some() && !cfg!(target_os = "android"))
         || !options.execution_role.is_client()
         || std::env::var_os("HORIZON_SCREEN_BUILD_FIXTURE").is_some()
         || std::env::var_os("HORIZON_DISPENSE_FIXTURE").is_some()

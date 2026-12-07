@@ -42,6 +42,16 @@ pub(super) fn show(looked_in: &std::path::Path, settings: &Settings) -> Result<(
         error: None,
     };
 
+    // Android cannot open a second winit loop (android_main owns the only one):
+    // report the gap so the launcher shows it and offers to prepare again.
+    if cfg!(target_os = "android") {
+        drop(app);
+        return Err(format!(
+            "Game resources are missing in {}: prepare again in the launcher",
+            looked_in.display()
+        )
+        .into());
+    }
     EventLoop::new()?.run_app(&mut app)?;
     app.error.map_or(Ok(()), Err)
 }
