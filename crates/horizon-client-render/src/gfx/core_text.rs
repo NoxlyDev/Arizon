@@ -280,7 +280,7 @@ impl CoreText {
                     })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::gfx::pipeline_cache::get(),
             });
             let internal = pollster::block_on(internal.pop());
             let validation = pollster::block_on(validation.pop());

@@ -265,7 +265,7 @@ fn a_pack_reads_the_light_source_tier_the_engine_s_look_reads() {
                 targets: &[Some(format.into())],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::gfx::pipeline_cache::get(),
         });
         // 16 texels of 16 bytes: the 256 bytes a copy's rows align to.
         let target = device.create_texture(&wgpu::TextureDescriptor {
@@ -610,7 +610,7 @@ fn an_entity_s_surface_is_present_where_its_depth_is() {
                 ],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::gfx::pipeline_cache::get(),
         });
         let target = |format, usage| {
             device.create_texture(&wgpu::TextureDescriptor {

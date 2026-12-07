@@ -617,7 +617,7 @@ impl Displacement {
             module: &module,
             entry_point: Some("pick"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: crate::gfx::pipeline_cache::get(),
         });
         let looks = looks.map(|layout| {
             let size = MAX_LOOKS * super::arena::LOOK_BYTES;

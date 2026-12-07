@@ -299,11 +299,6 @@ impl Pads {
         edges
     }
 
-    /// Android's touch layer: its virtual sticks, held until the next call.
-    pub(super) fn inject_sticks(&mut self, left: [f32; 2], right: [f32; 2]) {
-        self.injected.left = left;
-        self.injected.right = right;
-    }
     /// Android's touch layer: a button (a trigger too) held or let go.
     pub(super) fn inject_touch_button(&mut self, button: Button, down: bool) {
         self.injected.set(button, down);
@@ -313,6 +308,10 @@ impl Pads {
             Button::RightTrigger => self.injected.triggers[1] = value,
             _ => {}
         }
+    }
+    /// Android's touch controls: their whole pad state, held until the next call.
+    pub(super) fn inject_state(&mut self, state: PadState) {
+        self.injected = state;
     }
     /// Android's touch layer: a button pressed for one poll.
     pub(super) fn inject_touch_tap(&mut self, button: Button) {

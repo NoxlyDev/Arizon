@@ -1342,7 +1342,7 @@ pub(in crate::gfx) fn new_store(device: &wgpu::Device) -> Option<MeshSectionStor
         module: &cull_module,
         entry_point: Some("cs_cull_meshlets"),
         compilation_options: Default::default(),
-        cache: None,
+        cache: crate::gfx::pipeline_cache::get(),
     });
     let finalize_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: Some("Terrain meshlet finalize"),
@@ -1350,7 +1350,7 @@ pub(in crate::gfx) fn new_store(device: &wgpu::Device) -> Option<MeshSectionStor
         module: &cull_module,
         entry_point: Some("cs_finalize_meshlets"),
         compilation_options: Default::default(),
-        cache: None,
+        cache: crate::gfx::pipeline_cache::get(),
     });
     Some(MeshSectionStore {
         table: MeshletTable::new(),
@@ -1418,7 +1418,7 @@ pub(in crate::gfx) fn create_mesh_terrain_pipeline(
             })],
         }),
         multiview: None,
-        cache: None,
+        cache: crate::gfx::pipeline_cache::get(),
     })
 }
 
@@ -1486,7 +1486,7 @@ fn create_vis_mesh_pipeline(
             })],
         }),
         multiview: None,
-        cache: None,
+        cache: crate::gfx::pipeline_cache::get(),
     })
 }
 
@@ -3271,7 +3271,7 @@ mod tests {
                 module: &cull_module,
                 entry_point: Some("cs_cull_meshlets"),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: crate::gfx::pipeline_cache::get(),
             });
             let finalize_pipeline =
                 device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -3280,7 +3280,7 @@ mod tests {
                     module: &cull_module,
                     entry_point: Some("cs_finalize_meshlets"),
                     compilation_options: Default::default(),
-                    cache: None,
+                    cache: crate::gfx::pipeline_cache::get(),
                 });
 
             let block_slots = [0u32, 1, 2, 3];
@@ -4200,7 +4200,7 @@ mod tests {
                         targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
                     }),
                     multiview_mask: None,
-                    cache: None,
+                    cache: crate::gfx::pipeline_cache::get(),
                 })
             };
         let dummy_pipeline_ref = &dummy_pipeline;

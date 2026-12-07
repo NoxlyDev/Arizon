@@ -95,7 +95,7 @@ fn read_layers(gpu: &Gpu, texture: &wgpu::Texture) -> Vec<u8> {
             targets: &[Some(T::Rgba8Unorm.into())],
         }),
         multiview_mask: None,
-        cache: None,
+        cache: crate::gfx::pipeline_cache::get(),
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor {
         dimension: Some(dimension),

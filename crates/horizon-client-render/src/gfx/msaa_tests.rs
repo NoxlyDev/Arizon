@@ -212,7 +212,7 @@ struct Color {
                 targets: &targets[..if surface { 2 } else { 1 }],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::gfx::pipeline_cache::get(),
         });
         let mut encoder = device.create_command_encoder(&Default::default());
         {

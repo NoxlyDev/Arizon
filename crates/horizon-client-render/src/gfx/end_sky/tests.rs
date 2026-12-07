@@ -133,7 +133,7 @@ fn separate_draws_match_combined_celestial_pixels() {
             })],
         }),
         multiview_mask: None,
-        cache: None,
+        cache: crate::gfx::pipeline_cache::get(),
     });
     let texture = |pixels: &[u8], width, height| {
         device.create_texture_with_data(

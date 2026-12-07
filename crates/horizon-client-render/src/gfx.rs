@@ -252,7 +252,7 @@ fn entity_pipeline_factory<'a>(
                 })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::gfx::pipeline_cache::get(),
         })
     }
 }
@@ -289,6 +289,7 @@ mod inter_stage_tests;
 #[cfg(test)]
 mod look_pack_tests;
 mod msaa;
+pub(crate) mod pipeline_cache;
 mod section_fade;
 #[cfg(test)]
 mod sprite_arrays_tests;
@@ -3178,7 +3179,7 @@ impl Renderer {
                     })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::gfx::pipeline_cache::get(),
             };
             if hud == Some(true) {
                 hud_coverage::pipeline(
@@ -3413,7 +3414,7 @@ impl Renderer {
                     })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::gfx::pipeline_cache::get(),
             })
         };
         let sky_base_after_solid =
@@ -3505,7 +3506,7 @@ impl Renderer {
                 })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::gfx::pipeline_cache::get(),
         });
         let lines = pipeline(
             "Block outline",
@@ -4409,7 +4410,7 @@ impl Renderer {
                     })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::gfx::pipeline_cache::get(),
             });
         // RenderPipelines.ENERGY_SWIRL: BlendFunction.ADDITIVE (one, one), no culling; no depth
         // writes either: vanilla sorts the quads far to near, so every face passes the test.
@@ -4490,7 +4491,7 @@ impl Renderer {
                 })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::gfx::pipeline_cache::get(),
         };
         let additive_pipeline = kept.create_render_pipeline(&additive_descriptor);
         // `RenderPipelines.DRAGON_RAYS` uses DepthStencilState.DEFAULT:
@@ -4705,7 +4706,7 @@ impl Renderer {
                 })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::gfx::pipeline_cache::get(),
         });
         let screen_shader = kept.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Horizon screen effects"),
@@ -4772,7 +4773,7 @@ impl Renderer {
                     })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::gfx::pipeline_cache::get(),
             })
         });
         let screen_capacity = 64;
@@ -5063,6 +5064,7 @@ impl Renderer {
         let panorama = panorama::Panorama::new(&device, frame_format, panorama_faces);
         drop(pipelines_step);
         reuse.finish(generation);
+        pipeline_cache::save();
         if previous.is_some() {
             log::info!(
                 "Horizon renderer: rebuilt on the same device ({} shader modules, layouts and pipelines kept)",
@@ -17228,7 +17230,7 @@ fn fs(v: Drawn) -> @location(0) vec4<f32> {{
                     targets: &[Some(format.into())],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::gfx::pipeline_cache::get(),
             });
             // What `draw` leaves on a target cleared to -1: a texel per vertex index.
             let points = |draw: &dyn Fn(&mut wgpu::RenderPass<'_>)| -> Vec<[f32; 4]> {

@@ -138,3 +138,18 @@ mod tests {
         assert_eq!(m.min_luminance, 0.05);
     }
 }
+
+/// A pipeline cache on `device`, from `data` an earlier [`wgpu::PipelineCache::get_data`]
+/// wrote for an adapter of the same [`wgpu::util::pipeline_cache_key`] (or none). Data the
+/// driver rejects starts the cache empty (`fallback`), never a broken one.
+pub fn pipeline_cache(device: &wgpu::Device, data: Option<&[u8]>) -> wgpu::PipelineCache {
+    // SAFETY: the caller's data is either none or the driver's own output for this adapter
+    // key, the contract `create_pipeline_cache` asks for; `fallback` covers a stale file.
+    unsafe {
+        device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+            label: Some("Horizon pipeline cache"),
+            data,
+            fallback: true,
+        })
+    }
+}

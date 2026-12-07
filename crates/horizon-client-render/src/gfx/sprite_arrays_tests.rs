@@ -99,7 +99,7 @@ fn a_pass_samples_a_sprite_layer_sharp() {
             targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
         }),
         multiview_mask: None,
-        cache: None,
+        cache: crate::gfx::pipeline_cache::get(),
     });
     let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,

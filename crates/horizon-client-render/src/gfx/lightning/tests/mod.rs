@@ -299,7 +299,7 @@ fn retained_gpu_draw_matches_transient_additive_draw() {
                     })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::gfx::pipeline_cache::get(),
             })
         })
         .collect();
@@ -591,7 +591,7 @@ fn bolt_through_the_atlas_white_sprite_is_fully_drawn() {
             })],
         }),
         multiview_mask: None,
-        cache: None,
+        cache: crate::gfx::pipeline_cache::get(),
     });
     // The game's camera: 70 degrees, reversed depth, the bolt 14 blocks ahead.
     let globals = crate::gfx::Globals {

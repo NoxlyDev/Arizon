@@ -1162,7 +1162,7 @@ fn helper(
             targets,
         }),
         multiview_mask: None,
-        cache: None,
+        cache: crate::gfx::pipeline_cache::get(),
     });
     (pipeline, layout)
 }
@@ -1512,7 +1512,7 @@ impl Job {
                         targets: &j.targets,
                     }),
                     multiview_mask: None,
-                    cache: None,
+                    cache: crate::gfx::pipeline_cache::get(),
                 });
                 let _ = slot.set(pipeline);
             }
@@ -1523,7 +1523,7 @@ impl Job {
                     module: &j.module,
                     entry_point: Some("main"),
                     compilation_options: Default::default(),
-                    cache: None,
+                    cache: crate::gfx::pipeline_cache::get(),
                 });
                 let _ = slot.set(pipeline);
             }
@@ -6635,7 +6635,7 @@ mod tests {
                 }),
                 multisample: Default::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::gfx::pipeline_cache::get(),
             })
         };
         // The beam program's own pipeline writes depth (the core); its `no_depth_write` one

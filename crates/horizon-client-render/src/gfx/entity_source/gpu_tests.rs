@@ -45,7 +45,7 @@ fn legacy_lookup_matches_all_overlay_texels_on_gpu() {
         module: &shader,
         entry_point: Some("main"),
         compilation_options: Default::default(),
-        cache: None,
+        cache: crate::gfx::pipeline_cache::get(),
     });
     let output = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,

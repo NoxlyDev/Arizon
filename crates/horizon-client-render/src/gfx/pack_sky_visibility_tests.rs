@@ -537,7 +537,7 @@ fn pack_sky_property_gates_native_fallback_submissions() {
                 targets: &[Some(T::Rgba8Unorm.into())],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::gfx::pipeline_cache::get(),
         })
     });
     let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {

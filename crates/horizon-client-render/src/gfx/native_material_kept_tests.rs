@@ -239,7 +239,7 @@ pub(super) fn shown(
         depth_stencil: None,
         multisample: Default::default(),
         multiview_mask: None,
-        cache: None,
+        cache: crate::gfx::pipeline_cache::get(),
     });
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: None,

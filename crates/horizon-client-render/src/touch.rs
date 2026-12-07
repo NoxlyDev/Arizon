@@ -424,6 +424,10 @@ impl TouchControls {
     pub fn owns_pointer(&self, id: u64) -> bool {
         self.fingers.contains_key(&id) || self.custom_fingers.contains_key(&id)
     }
+    /// Any finger is down on the controls or the world.
+    pub fn has_fingers(&self) -> bool {
+        !self.fingers.is_empty() || !self.custom_fingers.is_empty()
+    }
     pub fn ignore(&mut self, id: u64) {
         self.fingers.insert(id, (Role::Ignore, [0.0; 2]));
     }

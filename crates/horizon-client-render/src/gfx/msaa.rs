@@ -317,7 +317,7 @@ impl Passes {
                     targets: &targets[..if surface { 2 } else { 1 }],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::gfx::pipeline_cache::get(),
             })
         };
         let resolve_groups = [Some(&empty_layout), Some(&resolve_layout)];

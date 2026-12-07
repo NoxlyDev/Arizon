@@ -173,7 +173,7 @@ impl Stars {
                     })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::gfx::pipeline_cache::get(),
             })
         };
         let pipeline = make_pipeline("Stars", wgpu::CompareFunction::Always);

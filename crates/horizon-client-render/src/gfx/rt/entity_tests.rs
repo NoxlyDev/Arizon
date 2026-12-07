@@ -329,7 +329,7 @@ pub(super) fn run_scene(
         module: &module,
         entry_point: Some("probe"),
         compilation_options: Default::default(),
-        cache: None,
+        cache: crate::gfx::pipeline_cache::get(),
     });
     let mut scene = vec![
         (48, traced.tlas.as_binding()),

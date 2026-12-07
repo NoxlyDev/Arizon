@@ -248,7 +248,7 @@ fn render_specialized(
             depth_stencil: None,
             multisample: Default::default(),
             multiview_mask: None,
-            cache: None,
+            cache: crate::gfx::pipeline_cache::get(),
         })
     };
     let pipelines = if split {

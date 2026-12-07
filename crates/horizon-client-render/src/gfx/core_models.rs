@@ -460,7 +460,7 @@ impl Resources {
                 })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::gfx::pipeline_cache::get(),
         };
         let result = super::hud_coverage::Pipeline::new(
             device,

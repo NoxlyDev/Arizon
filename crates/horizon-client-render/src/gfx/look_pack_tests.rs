@@ -184,7 +184,7 @@ impl Draw<'_> {
                     targets: &[Some(format.into())],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::gfx::pipeline_cache::get(),
             });
         let target = self.device.create_texture(&wgpu::TextureDescriptor {
             label: None,

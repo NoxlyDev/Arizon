@@ -215,6 +215,7 @@ pub(super) async fn open_adapter(
         | oit::features(adapter)
         | super::rt::query::features(adapter, needs.rays)
         | mesh_shader::features(adapter)
+        | super::pipeline_cache::features(adapter)
         | (adapter.features()
             & (wgpu::Features::INDIRECT_FIRST_INSTANCE
                 | wgpu::Features::MULTI_DRAW_INDIRECT_COUNT
@@ -262,6 +263,7 @@ pub(super) async fn open_adapter(
         Ok(opened) => opened,
         Err(e) => return Err(AdapterFailure::Failed(format!("{name} device: {e}"))),
     };
+    super::pipeline_cache::open(&device, &info);
     let device_lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let lost = device_lost.clone();
     device.set_device_lost_callback(move |reason, message| {

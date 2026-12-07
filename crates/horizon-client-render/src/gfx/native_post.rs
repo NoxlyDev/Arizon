@@ -144,7 +144,7 @@ fn fullscreen_pipeline(
             })],
         }),
         multiview_mask: None,
-        cache: None,
+        cache: crate::gfx::pipeline_cache::get(),
     })
 }
 
@@ -1121,7 +1121,7 @@ fn post_pipeline(
             })],
         }),
         multiview_mask: None,
-        cache: None,
+        cache: crate::gfx::pipeline_cache::get(),
     })
 }
 
@@ -2546,7 +2546,7 @@ api = \"0.2\"
                 })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::gfx::pipeline_cache::get(),
         });
         let mut read = |depth_of_world: f64| {
             let mut encoder = device.create_command_encoder(&Default::default());
@@ -2689,7 +2689,7 @@ api = \"0.2\"
                 })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::gfx::pipeline_cache::get(),
         });
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,

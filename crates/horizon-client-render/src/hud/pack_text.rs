@@ -386,7 +386,7 @@ impl PackText {
                     })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::gfx::pipeline_cache::get(),
             };
             let source =
                 wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(program.fragment.clone()));

@@ -265,7 +265,16 @@ fn performance_cores() -> Option<usize> {
     None
 }
 
-#[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+/// Android: phone SoCs (big.LITTLE, e.g. 2 big + 6 little) need cores left for
+/// `android_main`'s render, the integrated server, audio and the Vulkan driver, or the
+/// frame rate collapses while chunks mesh: at most 4 workers, two cores left free.
+#[cfg(target_os = "android")]
+fn performance_cores() -> Option<usize> {
+    let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+    Some(cores.saturating_sub(1).clamp(2, 5))
+}
+
+#[cfg(not(any(target_vendor = "apple", target_os = "linux", target_os = "android")))]
 fn performance_cores() -> Option<usize> {
     None
 }

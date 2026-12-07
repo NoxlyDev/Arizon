@@ -544,7 +544,7 @@ impl NativeEntity {
                     ][..1 + usize::from(manifest.entity_surface)],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::gfx::pipeline_cache::get(),
             })
         };
         let (entities, retained) = (

@@ -1,40 +1,40 @@
 #![cfg(target_os = "android")]
-//! Android's touch layer. The phone has no mouse or keys, so the finger drives the game
-//! through what the game already has: a menu takes a finger as the pointer, and in the world a
-//! finger on the left moves (a floating stick) and one on the right looks and acts, by way of
-//! the virtual pad (`pad.injected`) and the mouse look.
+//! Android's touch layer. The phone has no mouse or keys: in the world the on-screen controls
+//! (`horizon_client::touch::TouchControls`: the stick, jump, attack, use, sneak, inventory,
+//! pause, the hotbar) drive the game through the virtual pad (`pad.injected`) and the look;
+//! in a menu a finger is the pointer and a touch is a press of the left button.
 use super::*;
+use horizon_client::touch::TouchControls;
 use horizon_client_input::gamepad::Button;
 use winit::event::{Touch, TouchPhase};
 
-/// A finger on the world: where it began, where it is, and since when.
-#[derive(Clone, Copy)]
-struct Finger {
-    id: u64,
-    start: [f32; 2],
-    at: [f32; 2],
-    since: Instant,
-    /// Moved far enough that it is a drag, not a tap.
-    dragged: bool,
-    /// Holding the attack, as a long press does.
-    attacking: bool,
-}
-
-#[derive(Default)]
 pub(crate) struct TouchLayer {
-    stick: Option<Finger>,
-    look: Option<Finger>,
+    controls: TouchControls,
     menu_finger: Option<u64>,
+    /// A world finger is down, so `touch_frame` feeds the pad.
+    active: bool,
 }
 
-/// Where the left side ends: a finger left of it moves, right of it looks.
-const STICK_SIDE: f32 = 0.42;
-/// A drag shorter than this many device pixels is still a tap.
-const TAP_SLOP: f32 = 18.0;
-/// A finger held still this long digs in (the attack, held).
-const HOLD: Duration = Duration::from_millis(280);
+impl Default for TouchLayer {
+    fn default() -> Self {
+        let mut controls = TouchControls::default();
+        // The game's cwd is the profile's game home (`game_launch`).
+        controls.settings = horizon_client::touch::Settings::load();
+        // Attack and use go where the crosshair is: the game aims there.
+        controls.force_crosshair = true;
+        Self {
+            controls,
+            menu_finger: None,
+            active: false,
+        }
+    }
+}
 
 impl Game<'_> {
+    fn touch_in_world_now(&self) -> bool {
+        self.screen == Screen::Playing && self.title.is_none()
+    }
+
     pub(super) fn android_touch(
         &mut self,
         event_loop: &dyn EventLoopCtl,
@@ -45,10 +45,11 @@ impl Game<'_> {
         let Some(size) = self.window.as_ref().map(|w| w.inner_size()) else {
             return;
         };
-        let (w, h) = (size.width as f32, size.height as f32);
-        let p = [touch.location.x as f32, touch.location.y as f32];
-        if self.screen == Screen::Playing && self.captured && self.title.is_none() {
-            self.touch_in_world(touch.id, touch.phase, p, [w, h]);
+        if self.touch_in_world_now() {
+            if !self.captured {
+                self.capture(true);
+            }
+            self.touch_in_world(&touch, [size.width, size.height]);
             return;
         }
         // A menu: the finger is the pointer; a touch is a press of the left button.
@@ -80,108 +81,100 @@ impl Game<'_> {
         }
     }
 
-    fn touch_in_world(&mut self, id: u64, phase: TouchPhase, p: [f32; 2], size: [f32; 2]) {
-        let now = Instant::now();
-        let radius = (size[0].min(size[1]) * 0.14).max(40.0);
-        match phase {
-            TouchPhase::Started => {
-                let finger = Finger {
-                    id,
-                    start: p,
-                    at: p,
-                    since: now,
-                    dragged: false,
-                    attacking: false,
-                };
-                // The corners are buttons: the pause menu, the inventory, the hotbar's steps.
-                let (x, y) = (p[0] / size[0], p[1] / size[1]);
-                if y < 0.16 && (x < 0.12 || x > 0.88) {
-                    let button = if x < 0.12 { Button::Start } else { Button::North };
-                    self.pad.inject_touch_tap(button);
-                } else if y > 0.78 && (x < 0.1 || x > 0.9) {
-                    let button = if x < 0.1 {
-                        Button::LeftBumper
-                    } else {
-                        Button::RightBumper
-                    };
-                    self.pad.inject_touch_tap(button);
-                } else if x < STICK_SIDE {
-                    if self.touch_layer.stick.is_none() {
-                        self.touch_layer.stick = Some(finger);
-                    }
-                } else if self.touch_layer.look.is_none() {
-                    self.touch_layer.look = Some(finger);
-                }
-            }
-            TouchPhase::Moved => {
-                if let Some(f) = self.touch_layer.stick.as_mut().filter(|f| f.id == id) {
-                    f.at = p;
-                    let d = [(p[0] - f.start[0]) / radius, (p[1] - f.start[1]) / radius];
-                    let len = (d[0] * d[0] + d[1] * d[1]).sqrt();
-                    let k = if len > 1.0 { 1.0 / len } else { 1.0 };
-                    // Up on the screen is forward, which is +y on a stick.
-                    self.pad.inject_sticks([d[0] * k, -d[1] * k], [0.0; 2]);
-                } else if let Some(f) = self.touch_layer.look.as_mut().filter(|f| f.id == id) {
-                    let (dx, dy) = ((p[0] - f.at[0]) as f64, (p[1] - f.at[1]) as f64);
-                    f.at = p;
-                    let away = (p[0] - f.start[0]).hypot(p[1] - f.start[1]);
-                    if away > TAP_SLOP {
-                        f.dragged = true;
-                    }
-                    if f.dragged {
-                        // Looking while a hold digs in is how a block is mined at an angle.
-                        self.mouse.on_move(0.0, 0.0, dx * 1.4, dy * 1.4, true, true);
-                        self.last_input = Instant::now();
-                    }
-                }
-            }
-            TouchPhase::Ended | TouchPhase::Cancelled => {
-                if self.touch_layer.stick.is_some_and(|f| f.id == id) {
-                    let f = self.touch_layer.stick.take().unwrap();
-                    self.pad.inject_sticks([0.0; 2], [0.0; 2]);
-                    // A tap on the left jumps.
-                    if !f.dragged_far() && f.since.elapsed() < HOLD {
-                        self.pad.inject_touch_tap(Button::South);
-                    }
-                } else if self.touch_layer.look.is_some_and(|f| f.id == id) {
-                    let f = self.touch_layer.look.take().unwrap();
-                    if f.attacking {
-                        self.pad.inject_touch_button(Button::RightTrigger, false);
-                    } else if !f.dragged && f.since.elapsed() < HOLD {
-                        // A short tap uses what is in the hand (place a block, open a door).
-                        self.pad.inject_touch_tap(Button::LeftTrigger);
-                    }
-                }
+    fn touch_in_world(&mut self, touch: &Touch, [w, h]: [u32; 2]) {
+        let started = touch.phase == TouchPhase::Started;
+        let ended = matches!(touch.phase, TouchPhase::Ended | TouchPhase::Cancelled);
+        let frac = [
+            touch.location.x as f32 / w.max(1) as f32,
+            touch.location.y as f32 / h.max(1) as f32,
+        ];
+        let zoom = self.zoom_turn_scale() as f32;
+        let layer = &mut self.touch_layer;
+        layer.controls.viewport(w, h);
+        if started {
+            // A tap on the hotbar picks the slot, as a click on it would.
+            let batch = HudBatch::new([w, h], self.settings.gui_scale_inputs());
+            let point = [
+                touch.location.x as f32 / batch.scale,
+                touch.location.y as f32 / batch.scale,
+            ];
+            if let Some(slot) =
+                horizon_client::touch::hotbar_slot(batch.width, batch.height, point)
+                && !layer.controls.control_at_point(frac)
+            {
+                layer.controls.ignore(touch.id);
+                self.selected = slot;
+                return;
             }
         }
+        if layer.controls.consume_ignored(touch.id, ended) {
+            return;
+        }
+        layer.active = true;
+        let raw = layer.controls.update(touch.id, frac, started, ended);
+        let delta = horizon_client::touch::camera_delta_with_mouse(
+            raw,
+            w,
+            h,
+            &layer.controls.settings,
+            self.settings.sensitivity as f32,
+            self.settings.invert_x,
+            self.settings.invert_y,
+            zoom,
+        );
+        if delta[0] != 0.0 || delta[1] != 0.0 {
+            self.turn_player(f64::from(delta[0]) / 0.15, f64::from(delta[1]) / 0.15);
+            self.last_input = Instant::now();
+        }
+        let c = &mut self.touch_layer.controls;
+        if std::mem::take(&mut c.settings_requested) || std::mem::take(&mut c.chat_requested) {
+            self.pad.inject_touch_tap(Button::Start);
+        }
+        c.debug_requested = false;
+        c.perspective_requested = false;
     }
 
-    /// Once per frame: a finger held still on the right digs in.
+    /// Once per frame: the controls' held state is the virtual pad's.
     pub(super) fn touch_frame(&mut self) {
-        if let Some(f) = self.touch_layer.look.as_mut()
-            && !f.dragged
-            && !f.attacking
-            && f.since.elapsed() >= HOLD
-        {
-            f.attacking = true;
-            self.pad.inject_touch_button(Button::RightTrigger, true);
+        if !self.touch_in_world_now() {
+            self.touch_release_world();
+            return;
+        }
+        if !self.touch_layer.active {
+            return;
+        }
+        let c = &mut self.touch_layer.controls;
+        c.in_menu = false;
+        c.vertical_movement = self.player.as_ref().is_some_and(|p| p.flying);
+        let mut state = c.poll_state();
+        if let Some(use_item) = c.take_tap() {
+            let button = if use_item {
+                Button::LeftTrigger
+            } else {
+                Button::RightTrigger
+            };
+            self.pad.inject_touch_tap(button);
+            match button {
+                Button::LeftTrigger => state.triggers[0] = 1.0,
+                _ => state.triggers[1] = 1.0,
+            }
+        }
+        self.touch_layer.active = state != Default::default() || c.has_fingers();
+        self.pad.inject_state(state);
+    }
+
+    /// The controls over the HUD, while playing.
+    pub(super) fn draw_touch_controls(&self, batch: &mut HudBatch) {
+        if self.touch_in_world_now() && !self.ui.hide_gui {
+            self.touch_layer.controls.draw(batch, &self.gui.atlas);
         }
     }
 
     fn touch_release_world(&mut self) {
-        if self.touch_layer.stick.take().is_some() {
-            self.pad.inject_sticks([0.0; 2], [0.0; 2]);
+        if self.touch_layer.active {
+            self.touch_layer.controls.clear();
+            self.touch_layer.active = false;
+            self.pad.inject_state(Default::default());
         }
-        if let Some(f) = self.touch_layer.look.take()
-            && f.attacking
-        {
-            self.pad.inject_touch_button(Button::RightTrigger, false);
-        }
-    }
-}
-
-impl Finger {
-    fn dragged_far(&self) -> bool {
-        (self.at[0] - self.start[0]).hypot(self.at[1] - self.start[1]) > TAP_SLOP
     }
 }

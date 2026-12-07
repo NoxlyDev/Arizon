@@ -2224,7 +2224,7 @@ pub(super) mod initial_history_tests {
                 })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::gfx::pipeline_cache::get(),
         });
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
