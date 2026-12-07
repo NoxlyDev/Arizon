@@ -5291,6 +5291,8 @@ impl Game<'_> {
         }
         // The mod layers above the last vanilla layer drawn.
         self.draw_mod_gui_layers(None, batch);
+        #[cfg(target_os = "android")]
+        self.draw_touch_controls(batch);
         self.hud_layer_next = None;
         // Screen.extractBlurredBackground blurs the world and HUD, while the
         // screen's background, widgets, toasts and debug overlay stay sharp.
