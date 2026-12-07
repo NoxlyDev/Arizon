@@ -1070,7 +1070,7 @@ impl Game<'_> {
                 InGameMenuAction::ToggleGameAnimations => {
                     let next = !self.pad.touch.settings.disable_game_animations;
                     self.pad.touch.settings.disable_game_animations = next;
-                    horizon_client::ui_theme::motion::set_game_animations_disabled(next);
+                    horizon_client::android_ui_theme::motion::set_game_animations_disabled(next);
                     let _ = self.pad.touch.settings.save();
                     self.settings.touch = self.pad.touch.settings.clone();
                     if let Some(r) = self.renderer.as_mut() {

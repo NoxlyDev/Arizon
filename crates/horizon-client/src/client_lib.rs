@@ -6,6 +6,7 @@ extern crate self as horizon_client;
 #[global_allocator]
 static TEST_ALLOCATOR: horizon_threads::allocation_probe::Allocator =
     horizon_threads::allocation_probe::Allocator;
+extern crate horizon_mod_package as horizon_mods;
 pub mod advancements;
 pub mod ambience;
 pub mod animate_tick;
@@ -37,6 +38,7 @@ mod test_cwd_isolation {
     }
 }
 pub use horizon_client_render::{
+    android_gamepad, android_runtime, touch,
     assets, atlas_sources, audio, auth, autotune, ban_notice, bidi, biome, block_edit,
     block_entities, block_entity_anim, block_entity_render, block_sprites, block_states,
     border_render, breaking, brewing, camera, chat, chunk, chunk_map, cit, cit_armor, cit_assets,
@@ -204,6 +206,18 @@ pub mod ticket_levels;
 pub mod title;
 pub mod toasts;
 pub mod ui_theme;
+pub mod android_resources;
+pub mod android_ui_theme;
+pub mod content_files;
+pub mod horizon_releases;
+pub mod ime_edit;
+pub mod jar_transpiler;
+pub mod official_install;
+pub mod official_install_cache;
+pub mod resource_install;
+pub mod skin_head;
+pub mod touch_ui;
+pub mod ui_text;
 pub mod vanillagen;
 pub mod viewed_levels_net;
 pub mod voxel_occlusion;

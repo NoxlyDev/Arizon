@@ -9,11 +9,8 @@ struct Stars {
 }
 @group(0) @binding(0) var<uniform> stars: Stars;
 
-override LATE_SKY: bool = false;
 @vertex fn vs_stars(@location(0) position: vec3<f32>) -> @builtin(position) vec4<f32> {
-    var clip = stars.clip_from_sky * vec4(position, 1.0);
-    if LATE_SKY { clip.z = 0.0; }
-    return clip;
+    return stars.clip_from_sky * vec4(position, 1.0);
 }
 
 // The colour premultiplied, as the celestial blend (src alpha, one) would: the pipeline adds it.

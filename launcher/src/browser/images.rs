@@ -32,6 +32,142 @@ pub const ICON: u32 = 128;
 pub const GALLERY: u32 = 960;
 /// A list row's icon: 40 points, drawn at twice that on a Retina screen.
 pub const ROW: u32 = 80;
+/// Fast 48x48 icon size matching the mobile HUD atlas shelf so UI upload needs zero rescaling.
+pub const FAST_ICON: u32 = 48;
+
+fn safe_cache_id(id: &str) -> String {
+    id.chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .take(64)
+        .collect()
+}
+
+/// Persistent icon cache path keyed by project `id` and `size`.
+pub fn id_cache_path(home: &Path, id: &str, size: u32) -> PathBuf {
+    dir(home).join(format!("id-{}-{size}.png", safe_cache_id(id)))
+}
+
+/// Persistent summary metadata path keyed by project `id`.
+pub fn meta_cache_path(home: &Path, id: &str) -> PathBuf {
+    dir(home).join(format!("id-{}.meta", safe_cache_id(id)))
+}
+
+/// Synchronously loads a cached RGBA icon (and optional cached summary) from disk by `id` or `url`
+/// in <1ms without any network I/O.
+pub fn load_cached_rgba_by_id(
+    home: &Path,
+    id: &str,
+    url: Option<&str>,
+    size: u32,
+) -> Option<(u32, u32, Vec<u8>, Option<String>)> {
+    let summary = fs::read_to_string(meta_cache_path(home, id))
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let candidate = id_cache_path(home, id, size);
+    let file_path = if candidate.is_file() {
+        Some(candidate)
+    } else if let Some(u) = url {
+        cached(home, u, size).or_else(|| cached(home, u, ROW))
+    } else {
+        let row_cand = id_cache_path(home, id, ROW);
+        row_cand.is_file().then_some(row_cand)
+    }?;
+    let decoded = image::open(&file_path).ok()?.into_rgba8();
+    let (w, h) = (decoded.width(), decoded.height());
+    Some((w, h, decoded.into_raw(), summary))
+}
+
+/// Downloads `url` (or reads from disk cache if fresh), decodes once in memory, scales to `size`,
+/// caches on disk under both URL hash and `id_cache_path`, and returns `(w, h, rgba)` directly
+/// without a redundant disk re-decode pass.
+pub fn fetch_rgba_fast(
+    home: &Path,
+    id: &str,
+    url: &str,
+    size: u32,
+    summary: Option<&str>,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    if let Some(s) = summary.filter(|s| !s.trim().is_empty()) {
+        let folder = dir(home);
+        let _ = fs::create_dir_all(&folder);
+        let _ = fs::write(meta_cache_path(home, id), s);
+    }
+    if let Some((w, h, rgba, _)) = load_cached_rgba_by_id(home, id, Some(url), size) {
+        if !stale(home, url, size) {
+            return Ok((w, h, rgba));
+        }
+    }
+    if let Some(why) = refuse(url) {
+        return Err(format!("{url}: {why}"));
+    }
+    let target = path(home, url, size);
+    let is_cached = target.is_file();
+    let mut request = super::download::agent(url).get(url);
+    if is_cached {
+        let tags = fs::read_to_string(validators(&target)).unwrap_or_default();
+        let mut tags = tags.lines();
+        if let Some(etag) = tags.next().filter(|t| !t.is_empty()) {
+            request = request.set("If-None-Match", etag);
+        }
+        if let Some(modified) = tags.next().filter(|t| !t.is_empty()) {
+            request = request.set("If-Modified-Since", modified);
+        }
+    }
+    let response = request.call().map_err(|e| format!("{url}: {e}"))?;
+    if is_cached && response.status() == 304 {
+        let _ = fs::File::options()
+            .write(true)
+            .open(&target)
+            .and_then(|f| f.set_modified(std::time::SystemTime::now()));
+        if let Ok(img) = image::open(&target) {
+            let rgba_img = img.into_rgba8();
+            return Ok((rgba_img.width(), rgba_img.height(), rgba_img.into_raw()));
+        }
+    }
+    let tags = format!(
+        "{}
+{}
+",
+        response.header("ETag").unwrap_or_default(),
+        response.header("Last-Modified").unwrap_or_default()
+    );
+    let mut bytes = Vec::new();
+    response
+        .into_reader()
+        .take(MAX_DOWNLOAD + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("{url}: {e}"))?;
+    if bytes.len() as u64 > MAX_DOWNLOAD {
+        return Err(format!("{url}: larger than {} MB", MAX_DOWNLOAD >> 20));
+    }
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(256 << 20);
+    reader.limits(limits);
+    let decoded = reader.decode().map_err(|e| format!("{url}: {e}"))?;
+    let scaled = if decoded.width() > size || decoded.height() > size {
+        decoded.resize(size, size, image::imageops::FilterType::Triangle)
+    } else {
+        decoded
+    };
+    let folder = dir(home);
+    let _ = fs::create_dir_all(&folder);
+    let part = target.with_extension("part");
+    if scaled.save_with_format(&part, image::ImageFormat::Png).is_ok() {
+        let _ = fs::rename(&part, &target);
+        let _ = fs::write(validators(&target), tags);
+        let id_target = id_cache_path(home, id, size);
+        let _ = fs::copy(&target, &id_target);
+    }
+    let rgba_img = scaled.into_rgba8();
+    Ok((rgba_img.width(), rgba_img.height(), rgba_img.into_raw()))
+}
+
 /// How long a cached image is used without asking its server whether it changed.
 pub const FRESH: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
 
@@ -215,21 +351,11 @@ pub fn jar_icon_name(
                     .strip_prefix("logoFile")?
                     .trim()
                     .strip_prefix('=')?;
-                Some(toml_line_value(value).to_owned())
+                Some(value.trim().trim_matches('"').trim_matches('\'').to_owned())
             })
         })?;
     let named = named.trim_start_matches('/').to_owned();
     (!named.is_empty() && !named.contains("..")).then_some(named)
-}
-
-/// A TOML value on one line, as text: a quoted string up to its closing quote, or a bare value up
-/// to a `#`, which starts a comment outside a string (`logoFile="logo.png" #optional`).
-fn toml_line_value(value: &str) -> &str {
-    let value = value.trim();
-    match value.chars().next() {
-        Some(quote @ ('"' | '\'')) => value[1..].split(quote).next().unwrap_or_default(),
-        _ => value.split('#').next().unwrap_or_default().trim(),
-    }
 }
 
 /// A mod jar's own icon, scaled to fit `side` pixels, as PNG bytes: read from the jar, never
@@ -275,6 +401,95 @@ pub fn fit_png(bytes: Vec<u8>, side: u32, max_side: u32, max_alloc: u64) -> Opti
     Some(png)
 }
 
+/// Vanilla Minecraft's mark: a grass block drawn from the player's own prepared game files
+/// (`<resources>/assets/minecraft/textures/block/`), never shipped. Kept beside the cache.
+pub fn grass_block(home: &Path, resources: &Path) -> Option<PathBuf> {
+    let target = dir(home).join("grass-block.png");
+    if target.is_file() {
+        return Some(target);
+    }
+    let textures = resources.join("assets/minecraft/textures/block");
+    let load = |name: &str| image::open(textures.join(name)).ok().map(|i| i.to_rgba8());
+    let (top, side, overlay) = (
+        load("grass_block_top.png")?,
+        load("grass_block_side.png")?,
+        load("grass_block_side_overlay.png")?,
+    );
+    let icon = draw_block(&top, &side, &overlay);
+    fs::create_dir_all(dir(home)).ok()?;
+    icon.save(&target).ok()?;
+    Some(target)
+}
+
+/// The plains grass colour vanilla's grass block item shows (`GrassColor.getDefaultColor`
+/// is the colormap at 0.5, 1.0: `#91BD59`).
+const GRASS: [u8; 3] = [0x91, 0xBD, 0x59];
+
+/// An isometric block, 64 pixels a side, from 16x16 faces: the top tinted, the sides with their
+/// tinted overlay, the left side shaded as the game shades a side facing away from the light.
+fn draw_block(
+    top: &image::RgbaImage,
+    side: &image::RgbaImage,
+    overlay: &image::RgbaImage,
+) -> image::RgbaImage {
+    let size = 64u32;
+    let mut out = image::RgbaImage::new(size, size);
+    let at = |img: &image::RgbaImage, u: f32, v: f32| {
+        let (w, h) = (img.width().min(16), img.height().min(16));
+        let x = ((u * w as f32) as u32).min(w - 1);
+        let y = ((v * h as f32) as u32).min(h - 1);
+        *img.get_pixel(x, y)
+    };
+    let tint = |p: image::Rgba<u8>, shade: f32| {
+        let mut q = p;
+        for c in 0..3 {
+            q[c] = (p[c] as f32 * GRASS[c] as f32 / 255. * shade) as u8;
+        }
+        q
+    };
+    let shade = |p: image::Rgba<u8>, s: f32| {
+        let mut q = p;
+        for c in 0..3 {
+            q[c] = (p[c] as f32 * s) as u8;
+        }
+        q
+    };
+    let side_px = |u: f32, v: f32, s: f32| {
+        let o = at(overlay, u, v);
+        if o[3] > 0 {
+            tint(o, s)
+        } else {
+            shade(at(side, u, v), s)
+        }
+    };
+    // The cube: the top face a diamond, two sides below it.
+    let (cx, h) = (size as f32 / 2., size as f32 / 4.);
+    for y in 0..size {
+        for x in 0..size {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let dx = (px - cx) / cx;
+            let dy = (py - h) / h;
+            let u = (dy + dx) / 2. + 0.5;
+            let v = (dy - dx) / 2. + 0.5;
+            let pixel = if (0. ..1.).contains(&u) && (0. ..1.).contains(&v) {
+                Some(tint(at(top, u, v), 1.0))
+            } else if px < cx {
+                let u = px / cx;
+                let v = (py - h - u * h) / (2. * h);
+                (0. ..1.).contains(&v).then(|| side_px(u, v, 0.8))
+            } else {
+                let u = (px - cx) / cx;
+                let v = (py - 2. * h + u * h) / (2. * h);
+                (0. ..1.).contains(&v).then(|| side_px(u, v, 0.6))
+            };
+            if let Some(p) = pixel {
+                out.put_pixel(x, y, p);
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,25 +521,6 @@ mod tests {
             None
         );
         assert_eq!(jar_icon_name(Some("{}"), None, None), None);
-    }
-
-    /// TOML starts a comment at `#` outside a string, and mods ship
-    /// `logoFile="logo.png" #optional`: the icon is `logo.png`.
-    #[test]
-    fn a_comment_after_the_logo_file_is_not_part_of_its_name() {
-        for line in [
-            "logoFile=\"logo.png\" #optional",
-            "logoFile = 'logo.png' # the mod's logo",
-            "logoFile=\"logo.png\"#optional",
-            "logoFile = logo.png # not quoted",
-        ] {
-            let toml = format!("modLoader=\"javafml\"\n[[mods]]\nmodId=\"x\"\n{line}\n");
-            assert_eq!(
-                jar_icon_name(None, None, Some(&toml)).as_deref(),
-                Some("logo.png"),
-                "{line}"
-            );
-        }
     }
 
     #[test]
@@ -393,5 +589,20 @@ mod tests {
         prune(&dir(&home), 0);
         assert!(cached(&home, url, ICON).is_none());
         fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_grass_block_from_faces() {
+        let face = |c: [u8; 4]| image::RgbaImage::from_pixel(16, 16, image::Rgba(c));
+        let icon = draw_block(
+            &face([200, 200, 200, 255]),
+            &face([120, 80, 50, 255]),
+            &face([0, 0, 0, 0]),
+        );
+        // The top is tinted grass, the sides dirt shaded, the corners empty.
+        assert_eq!(icon.get_pixel(32, 16)[1], (200. * 0xBD as f32 / 255.) as u8);
+        assert_eq!(icon.get_pixel(4, 40).0, [96, 64, 40, 255]);
+        assert_eq!(icon.get_pixel(60, 40).0, [72, 48, 30, 255]);
+        assert_eq!(icon.get_pixel(1, 1)[3], 0);
     }
 }

@@ -153,7 +153,7 @@ impl SystemClipboard {
     /// `KeyboardHandler.getClipboard`: empty when there is no text.
     pub fn text(&self) -> String {
         #[cfg(target_os = "android")]
-        return self.copied().unwrap_or_default();
+        return clipboard_get().unwrap_or_else(|| self.copied().unwrap_or_default());
         #[cfg(not(target_os = "android"))]
         {
             let mut system = self.system();
@@ -177,6 +177,8 @@ impl SystemClipboard {
             return;
         }
         *self.copied.borrow_mut() = Some(text.to_owned());
+        #[cfg(target_os = "android")]
+        clipboard_set(text);
         #[cfg(not(target_os = "android"))]
         {
             let mut system = self.system();
@@ -530,5 +532,24 @@ mod tests {
         };
         assert!(!sel.apply(id, &mut value, EditShortcut::Paste, &mut clip, fits));
         assert_eq!(value, "ok");
+    }
+}
+
+/// Android's native entry point installs these without making the shared lib
+/// depend on an Activity or on JNI. Clipboard access is only on explicit edits.
+pub struct ClipboardHooks {
+    pub get: fn() -> Option<String>,
+    pub set: fn(&str),
+}
+static CLIPBOARD: std::sync::OnceLock<ClipboardHooks> = std::sync::OnceLock::new();
+pub fn install_clipboard(hooks: ClipboardHooks) {
+    let _ = CLIPBOARD.set(hooks);
+}
+pub fn clipboard_get() -> Option<String> {
+    CLIPBOARD.get().and_then(|h| (h.get)())
+}
+pub fn clipboard_set(text: &str) {
+    if let Some(h) = CLIPBOARD.get() {
+        (h.set)(text);
     }
 }

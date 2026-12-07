@@ -15,7 +15,7 @@ use horizon_client::{
     Result,
     gfx::Renderer,
     hud::{HudAtlas, HudBatch},
-    ui_theme::{Face, Ui},
+    android_ui_theme::{Face, Ui},
 };
 use std::{
     path::PathBuf,
@@ -169,11 +169,11 @@ impl Launcher {
         crate::configure_input_mode(catalog.config.input_host);
         crate::device_runtime::configure(catalog.config.device);
         catalog.config.apply_experimental_to_game(&home);
-        horizon_client::ui_theme::set_ui_scale_percent(catalog.config.ui_scale_percent);
-        horizon_client::ui_theme::motion::set_launcher_animations_disabled(
+        horizon_client::android_ui_theme::set_ui_scale_percent(catalog.config.ui_scale_percent);
+        horizon_client::android_ui_theme::motion::set_launcher_animations_disabled(
             catalog.config.disable_launcher_animations,
         );
-        horizon_client::ui_theme::motion::set_game_animations_disabled(
+        horizon_client::android_ui_theme::motion::set_game_animations_disabled(
             catalog.config.disable_game_animations,
         );
         // First run: ensure independent MCPE and GoyControl storage directories exist,
@@ -278,7 +278,7 @@ impl Launcher {
     /// Releases launcher-only decoded image caches, catalog listings, and transient
     /// UI allocations before handing the native window to the game engine.
     fn release_launcher_memory(&mut self) {
-        horizon_client::ui_theme::release_launcher_caches();
+        horizon_client::android_ui_theme::release_launcher_caches();
         self.catalog.icons.clear();
         self.catalog.icons.shrink_to_fit();
         self.catalog.enriched_summaries.clear();
@@ -329,7 +329,7 @@ impl Launcher {
         self.launching = false;
         self.launch_pending_tick = false;
         horizon_client::discord_presence::stop();
-        horizon_client::ui_theme::reset_atlas();
+        horizon_client::android_ui_theme::reset_atlas();
         self.cursor = (0.0, 0.0);
         self.drag = None;
         self.chooser = None;
@@ -376,8 +376,8 @@ impl Launcher {
     fn open(&mut self, events: &ActiveEventLoop) -> Result<()> {
         crate::platform::set_orientation(self.catalog.config.orientation);
         self.configure_screen();
-        horizon_client::ui_theme::set_android_dpi(crate::platform::display_density());
-        horizon_client::ui_theme::set_ui_scale_percent(self.catalog.config.ui_scale_percent);
+        horizon_client::android_ui_theme::set_android_dpi(crate::platform::display_density());
+        horizon_client::android_ui_theme::set_ui_scale_percent(self.catalog.config.ui_scale_percent);
         crate::display::set_scale(self.catalog.config.render_scale);
         horizon_client::android_runtime::configure_gpu(false);
         if let (Some(renderer), Some(window)) = (&mut self.renderer, &self.window) {
@@ -695,7 +695,7 @@ impl Launcher {
             self.renderer = None;
             self.window = None;
             self.gui = None;
-            horizon_client::ui_theme::reset_atlas();
+            horizon_client::android_ui_theme::reset_atlas();
             horizon_threads::release_free_memory();
             self.game = Some(game);
             self.game.as_mut().unwrap().resumed(events);
@@ -1062,10 +1062,10 @@ impl ApplicationHandler for Launcher {
                     .is_some_and(|m| m.loading)
                 || self.anim.is_active()
                 || ({
-                    let theme = horizon_client::ui_theme::active_theme();
+                    let theme = horizon_client::android_ui_theme::active_theme();
                     (theme.is_horizon || theme.is_nightly || theme.is_custom)
-                        && !horizon_client::ui_theme::motion::reduced_motion()
-                        && !horizon_client::ui_theme::motion::launcher_animations_disabled()
+                        && !horizon_client::android_ui_theme::motion::reduced_motion()
+                        && !horizon_client::android_ui_theme::motion::launcher_animations_disabled()
                 })
                 || (self.catalog.page == Page::Skins && self.wardrobe.is_animating())
                 || self

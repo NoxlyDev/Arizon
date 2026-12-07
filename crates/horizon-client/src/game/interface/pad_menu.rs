@@ -2129,6 +2129,7 @@ impl Game<'_> {
             Output::Text(t) => (None, Some(t.as_str())),
             Output::Backspace => (Some(KeyCode::Backspace), None),
             Output::Enter => (Some(KeyCode::Enter), None),
+            Output::Key(code) => (Some(*code), None),
             Output::Done if self.pad_enter_keeps_typing() => {
                 self.pad_osk_done_lines();
                 return;

@@ -2882,7 +2882,7 @@ pub fn build_native_mods_payload(profile_dir: &Path) -> Result<(Vec<u8>, serde_j
             paths.extend(rd.flatten().map(|e| e.path()));
         }
     }
-    paths.retain(|p| horizon_mods::index::native::is_file(p) && horizon_mods::index::native::holds(p));
+    paths.retain(|p| p.is_file() && horizon_mods::index::native::holds(p));
     paths.sort();
 
     let mut seen_ids = BTreeSet::new();
@@ -2901,9 +2901,7 @@ pub fn build_native_mods_payload(profile_dir: &Path) -> Result<(Vec<u8>, serde_j
         if !seen_ids.insert(id.clone()) {
             continue;
         }
-        for p in &bundle.manifest.permissions {
-            permissions.insert(p.clone());
-        }
+        // Native mod permissions are no longer part of the manifest (upstream mod package rework).
         let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         body.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
         body.extend_from_slice(&bytes);

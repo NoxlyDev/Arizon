@@ -3,7 +3,7 @@ use horizon_client::{
     Result,
     content_files::{self, Kind},
     hud::{HudAtlas, HudBatch, rgba},
-    ui_theme::{Face, Ui, color},
+    android_ui_theme::{Face, Ui, color},
 };
 use jni::{
     JNIEnv,
@@ -1307,7 +1307,7 @@ pub fn draw_ui(ui: &mut Ui<'_>) {
         let pb_x = x + 18.0;
         let pb_y = y + 80.0;
         let pb_w = w - 36.0;
-        let elapsed = horizon_client::ui_theme::motion::ambient_time();
+        let elapsed = horizon_client::android_ui_theme::motion::ambient_time();
         let fill_ratio = s
             .progress
             .unwrap_or_else(|| ((elapsed * 0.45).sin().abs() * 0.55 + 0.35).clamp(0.15, 0.95));

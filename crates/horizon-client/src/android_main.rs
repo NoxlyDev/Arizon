@@ -2,9 +2,7 @@
 
 pub use horizon_client::mod_list;
 
-#[allow(dead_code, clippy::collapsible_match)]
-// Shared vanilla match structure and desktop harnesses.
-mod game;
+use horizon_client::game;
 #[path = "android/game_launch.rs"]
 mod game_launch;
 #[path = "android/launcher.rs"]

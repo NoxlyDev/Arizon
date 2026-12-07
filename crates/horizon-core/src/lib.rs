@@ -30,6 +30,7 @@ pub mod neighbour_update;
 pub mod no_ai;
 pub mod noise;
 pub mod paletted;
+pub mod player_texture;
 pub mod position;
 pub mod prepared_files;
 pub mod random;

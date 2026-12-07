@@ -1,0 +1,12 @@
+diff --git a/crates/horizon-client-render/src/gfx/pack_hand.rs b/crates/horizon-client-render/src/gfx/pack_hand.rs
+index 1ecb458101..2ff82c1a5b 100644
+--- a/crates/horizon-client-render/src/gfx/pack_hand.rs
++++ b/crates/horizon-client-render/src/gfx/pack_hand.rs
+@@ -24,6 +24,7 @@ pub fn inputs() -> horizon_shaders::GbuffersInputs {
+          hz_ProjectionMatrixInverse = hz_hand_projection_inverse;\n    \
+          hz_ModelViewProjectionMatrix = hz_hand_projection * hz_ModelViewMatrix;\n",
+     );
++    inputs.item_id_declared = true;
+     inputs
+ }
+ 

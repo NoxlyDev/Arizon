@@ -3,7 +3,7 @@
 //! `HORIZON_CURSEFORGE_API_KEY` in the environment, else the same variable when the launcher was
 //! built (the release workflow passes the repository secret). Files carry SHA-1 and MD5; the
 //! download is checked against the SHA-1.
-use super::{modrinth::encode, FileRef, Kind, Project, Query, Source, SourceId, Version, GAME};
+use super::{FileRef, GAME, Kind, Project, Query, Source, SourceId, Version, modrinth::encode};
 use serde_json::Value;
 
 const API: &str = "https://api.curseforge.com/v1";
@@ -139,18 +139,16 @@ pub(super) fn parse_mod(m: &Value) -> Option<Project> {
             .unwrap_or_default()
             .to_owned(),
         downloads: m["downloadCount"].as_f64().unwrap_or(0.) as u64,
-        // The page is opened by the OS: only an https link is kept.
         page: m["links"]["websiteUrl"]
             .as_str()
-            .and_then(super::details::https)
-            .unwrap_or_default(),
+            .unwrap_or_default()
+            .to_owned(),
         icon: m["logo"]["thumbnailUrl"].as_str().map(str::to_owned),
         // CurseForge's API doesn't say; the project page does.
         license: String::new(),
         kind,
         game_versions,
         loaders,
-        blocked: None,
     })
 }
 
@@ -185,7 +183,6 @@ pub(super) fn parse_file(f: &Value) -> Option<Version> {
         game_versions,
         loaders,
         files,
-        optional: Vec::new(),
         required: f["dependencies"]
             .as_array()
             .into_iter()

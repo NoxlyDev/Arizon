@@ -1,34 +1,34 @@
 //! Native account panel; authentication is shared with the desktop launcher.
 use super::pages::{Action, button};
 use crate::account::{self, Account, Accounts, Secrets, SignIn, SignInState};
-use horizon_client::ui_theme::{Face, Icon, Ui, color};
+use horizon_client::android_ui_theme::{Face, Icon, Ui, color};
 
 fn login_surface() -> u32 {
-    horizon_client::ui_theme::active_theme().surface
+    horizon_client::android_ui_theme::active_theme().surface
 }
 fn login_surface_high() -> u32 {
-    horizon_client::ui_theme::active_theme().surface_bright
+    horizon_client::android_ui_theme::active_theme().surface_bright
 }
 fn login_border() -> u32 {
-    horizon_client::ui_theme::active_theme().border
+    horizon_client::android_ui_theme::active_theme().border
 }
 fn login_text() -> u32 {
-    horizon_client::ui_theme::active_theme().text_primary
+    horizon_client::android_ui_theme::active_theme().text_primary
 }
 fn login_muted() -> u32 {
-    horizon_client::ui_theme::active_theme().text_muted
+    horizon_client::android_ui_theme::active_theme().text_muted
 }
 fn login_accent() -> u32 {
-    horizon_client::ui_theme::active_theme().accent
+    horizon_client::android_ui_theme::active_theme().accent
 }
 fn login_border_strong() -> u32 {
-    horizon_client::ui_theme::active_theme().border_strong
+    horizon_client::android_ui_theme::active_theme().border_strong
 }
 fn login_surface_selected() -> u32 {
-    horizon_client::ui_theme::active_theme().surface_selected
+    horizon_client::android_ui_theme::active_theme().surface_selected
 }
 fn login_danger() -> u32 {
-    horizon_client::ui_theme::active_theme().danger
+    horizon_client::android_ui_theme::active_theme().danger
 }
 fn login_diamond() -> u32 {
     color::hex(0x38BDF8, 255)
@@ -347,7 +347,7 @@ impl Login {
                 y = y.min((ime_top_dp - h - 8.0).max(6.0));
             }
         }
-        let theme = horizon_client::ui_theme::active_theme();
+        let theme = horizon_client::android_ui_theme::active_theme();
         ui.fill(
             0.0,
             0.0,

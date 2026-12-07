@@ -104,7 +104,7 @@ pub struct Config {
     #[serde(default)]
     pub max_fps_unlocked_v3: bool,
     #[serde(default)]
-    pub theme: horizon_client::ui_theme::LauncherThemeConfig,
+    pub theme: horizon_client::android_ui_theme::LauncherThemeConfig,
 }
 
 fn default_true() -> bool {
@@ -145,7 +145,7 @@ impl Default for Config {
             preset_edit_mode: String::new(),
             max_fps_unlocked_v2: true,
             max_fps_unlocked_v3: true,
-            theme: horizon_client::ui_theme::LauncherThemeConfig::default(),
+            theme: horizon_client::android_ui_theme::LauncherThemeConfig::default(),
         }
     }
 }
@@ -219,8 +219,8 @@ impl Config {
             if config.device.display_hz < 120 {
                 config.device.display_hz = 120;
             }
-            if config.theme.preset == horizon_client::ui_theme::ThemePreset::ObsidianViolet {
-                config.theme.apply_preset(horizon_client::ui_theme::ThemePreset::EmeraldForest);
+            if config.theme.preset == horizon_client::android_ui_theme::ThemePreset::ObsidianViolet {
+                config.theme.apply_preset(horizon_client::android_ui_theme::ThemePreset::EmeraldForest);
             }
             config.apply_experimental_to_game(home);
             let _ = config.save(home);
@@ -228,13 +228,13 @@ impl Config {
         config.name = truncate_player_name(&config.name);
         config.mod_source = crate::shader_catalog::Origin::Horizon;
         config.theme.sanitize();
-        horizon_client::ui_theme::set_active_theme(config.theme.resolve());
-        horizon_client::ui_theme::motion::set_reduced_motion(
+        horizon_client::android_ui_theme::set_active_theme(config.theme.resolve());
+        horizon_client::android_ui_theme::motion::set_reduced_motion(
             config.disable_launcher_animations
                 || config.super_perf_mode
                 || config.battery_perf_mode,
         );
-        horizon_client::ui_theme::motion::set_game_animations_disabled(
+        horizon_client::android_ui_theme::motion::set_game_animations_disabled(
             config.disable_game_animations,
         );
         config
@@ -296,7 +296,7 @@ impl Config {
         let _ = std::fs::create_dir_all(&game);
         let options_path = game.join("options.txt");
         let mut settings = horizon_client::settings::Settings::load(&options_path);
-        horizon_client::ui_theme::motion::set_game_animations_disabled(
+        horizon_client::android_ui_theme::motion::set_game_animations_disabled(
             self.disable_game_animations,
         );
         if self.disable_game_animations {
@@ -2788,7 +2788,7 @@ impl Catalog {
             )
         );
         if is_theme_field {
-            self.config.theme.preset = horizon_client::ui_theme::ThemePreset::Custom;
+            self.config.theme.preset = horizon_client::android_ui_theme::ThemePreset::Custom;
         }
         let field = match self.editing {
             Some("name") => &mut self.config.name,
@@ -2937,10 +2937,10 @@ impl Catalog {
                 }
                 if is_theme_field {
                     self.config.theme.sanitize();
-                    horizon_client::ui_theme::set_active_theme(self.config.theme.resolve());
+                    horizon_client::android_ui_theme::set_active_theme(self.config.theme.resolve());
                     self.status = "Custom theme color applied and saved.".into();
                 } else {
-                    horizon_client::ui_theme::set_active_theme(self.config.theme.resolve());
+                    horizon_client::android_ui_theme::set_active_theme(self.config.theme.resolve());
                 }
                 self.editing = None;
                 let _ = self.config.save(home);
