@@ -560,3 +560,17 @@ mod tests {
 #[cfg(test)]
 #[path = "tests/scoping_look_tests.rs"]
 mod scoping_look_tests;
+
+#[cfg(target_os = "android")]
+impl Game<'_> {
+    /// Android's touch layer presses `key` as the keyboard would (chat, F3, F5, a menu key).
+    pub(in crate::game) fn android_key(&mut self, key: winit::keyboard::KeyCode) {
+        if let Err(error) = self.key_pressed(key, key) {
+            log::warn!("Touch key {key:?}: {error}");
+        }
+    }
+    /// Android's touch layer opens the options, as Escape's menu does.
+    pub(in crate::game) fn android_open_options(&mut self) {
+        self.open_options(false);
+    }
+}

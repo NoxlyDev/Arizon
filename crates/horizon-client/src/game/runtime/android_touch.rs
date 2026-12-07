@@ -5,6 +5,7 @@
 //! in a menu a finger is the pointer and a touch is a press of the left button.
 use super::*;
 use horizon_client::touch::TouchControls;
+use horizon_client::touch_ui::{InGameMenuAction, TouchUi};
 use horizon_client_input::gamepad::Button;
 use winit::event::{Touch, TouchPhase};
 
@@ -33,6 +34,8 @@ pub(crate) struct TouchLayer {
     controls: TouchControls,
     menu_finger: Option<u64>,
     menu: MenuTouch,
+    ui: TouchUi,
+    editor_open: bool,
     /// A world finger is down, so `touch_frame` feeds the pad.
     active: bool,
 }
@@ -48,6 +51,8 @@ impl Default for TouchLayer {
             controls,
             menu_finger: None,
             menu: MenuTouch::default(),
+            ui: TouchUi::default(),
+            editor_open: false,
             active: false,
         }
     }
@@ -68,6 +73,9 @@ impl Game<'_> {
         let Some(size) = self.window.as_ref().map(|w| w.inner_size()) else {
             return;
         };
+        if self.touch_floating_menu(&touch, size.width, size.height) {
+            return;
+        }
         if self.touch_in_world_now() {
             if !self.captured {
                 self.capture(true);
@@ -184,6 +192,271 @@ impl Game<'_> {
         }
     }
 
+    /// The draggable "..." button and the control hub it opens. True when it took the touch.
+    fn touch_floating_menu(&mut self, touch: &Touch, w: u32, h: u32) -> bool {
+        let l = &mut self.touch_layer;
+        if l.controls.editor.is_some() || l.controls.owns_pointer(touch.id) {
+            return false;
+        }
+        let mut b = HudBatch::new([w, h], self.settings.gui_scale_inputs());
+        let p = [
+            touch.location.x as f32 / b.scale,
+            touch.location.y as f32 / b.scale,
+        ];
+        let Some(action) = l.ui.floating_menu_touch(
+            &mut b,
+            &self.gui.atlas,
+            touch.id,
+            touch.phase,
+            p,
+            &mut l.controls.settings,
+        ) else {
+            return false;
+        };
+        l.controls.clear();
+        l.controls.ignore(touch.id);
+        if touch.phase == TouchPhase::Started {
+            self.audio.play_button_click();
+        }
+        self.touch_menu_action(action);
+        true
+    }
+
+    fn touch_menu_action(&mut self, action: InGameMenuAction) {
+        match action {
+                InGameMenuAction::Close => {}
+                InGameMenuAction::OpenControlEditor => {
+                    self.touch_layer.controls.open_editor();
+                }
+                InGameMenuAction::SetControlStyle(style) => {
+                    self.touch_release_world();
+                    self.touch_layer.ui.goy_in_game_mouse = false;
+                    self.touch_layer.controls.clear();
+                    self.touch_layer.controls.settings
+                        .switch_control_system(std::path::Path::new("."), style);
+                    self.touch_layer.ui.goy_mode =
+                        style == horizon_client::touch::ControlStyle::GoyControl;
+                    self.touch_layer.ui.refresh_presets_cache(style);
+                }
+                InGameMenuAction::SelectPreset(preset_id) => {
+                    let cur_style = self.touch_layer.controls.settings.control_style;
+                    self.touch_layer.controls.settings.select_preset(
+                        std::path::Path::new("."),
+                        cur_style,
+                        &preset_id,
+                    );
+                    self.touch_layer.ui.refresh_presets_cache(cur_style);
+                }
+                InGameMenuAction::CopyPreset {
+                    source_id,
+                    name,
+                    description,
+                } => {
+                    let cur_style = self.touch_layer.controls.settings.control_style;
+                    if let Ok(meta) = horizon_client::touch::Settings::copy_or_replace_preset_by_name(
+                        std::path::Path::new("."),
+                        cur_style,
+                        &source_id,
+                        &name,
+                        &description,
+                    ) {
+                        self.touch_layer.controls.settings.select_preset(
+                            std::path::Path::new("."),
+                            cur_style,
+                            &meta.id,
+                        );
+                        self.touch_layer.ui.refresh_presets_cache(cur_style);
+                    }
+                }
+                InGameMenuAction::UpdatePresetMeta {
+                    id: preset_id,
+                    name,
+                    description,
+                } => {
+                    let cur_style = self.touch_layer.controls.settings.control_style;
+                    let _ = self.touch_layer.controls.settings.update_preset_meta(
+                        std::path::Path::new("."),
+                        cur_style,
+                        &preset_id,
+                        &name,
+                        &description,
+                    );
+                    self.touch_layer.ui.refresh_presets_cache(cur_style);
+                }
+                InGameMenuAction::ApplyPreset(name) => {
+                    self.touch_layer.controls.settings.apply_preset(name);
+                    let _ = self.touch_layer.controls.settings.save();
+                }
+                InGameMenuAction::LoadSavedProfile(idx) => {
+                    let saved =
+                        horizon_client::touch::Settings::list_profiles(std::path::Path::new("."));
+                    if let Some(name) = saved.get(idx) {
+                        self.touch_layer.controls.settings = horizon_client::touch::Settings::load_profile(
+                            std::path::Path::new("."),
+                            name,
+                        );
+                    }
+                }
+                InGameMenuAction::PresetVisibilityAll => {
+                    self.touch_layer.controls.settings.apply_visibility_preset_all();
+                    let _ = self.touch_layer.controls.settings.save();
+                }
+                InGameMenuAction::CycleMovementMode => {
+                    use horizon_client::touch::Mode;
+                    self.touch_layer.controls.settings.mode = match self.touch_layer.controls.settings.mode {
+                        Mode::Dpad => Mode::Crosshair,
+                        Mode::Crosshair => Mode::Tap,
+                        Mode::Tap => Mode::Dpad,
+                    };
+                    if self.touch_layer.controls.settings.mode != Mode::Crosshair {
+                        self.touch_layer.controls.settings.split_controls = false;
+                    }
+                    let _ = self.touch_layer.controls.settings.save();
+                }
+                InGameMenuAction::CycleJoystickArea => {
+                    self.touch_layer.controls.settings.joystick_style.move_area =
+                        self.touch_layer.controls.settings.joystick_style.move_area.next();
+                    let _ = self.touch_layer.controls.settings.save();
+                }
+                InGameMenuAction::ToggleSplitTouch => {
+                    self.touch_layer.controls.settings.toggle_split_touch();
+                    let _ = self.touch_layer.controls.settings.save();
+                }
+                InGameMenuAction::ToggleInvertY => {
+                    let next = !self.touch_layer.controls.settings.invert_y;
+                    self.touch_layer.controls.settings.invert_y = next;
+                    self.settings.invert_y = next;
+                    let _ = self.touch_layer.controls.settings.save();
+                }
+                InGameMenuAction::ToggleLeftHanded => {
+                    self.touch_layer.controls.settings.left_handed = !self.touch_layer.controls.settings.left_handed;
+                    let _ = self.touch_layer.controls.settings.save();
+                }
+                InGameMenuAction::ToggleSprintMode => {
+                    let next = !self.touch_layer.controls.settings.sprint_toggle;
+                    self.touch_layer.controls.settings.sprint_toggle = next;
+                    self.touch_layer.controls.settings.toggle_sprint = next;
+                    self.settings.toggle_sprint = next;
+                    let _ = self.touch_layer.controls.settings.save();
+                }
+                InGameMenuAction::ToggleInventoryControls => {
+                    self.touch_layer.controls.settings.inventory_controls =
+                        !self.touch_layer.controls.settings.inventory_controls;
+                    let _ = self.touch_layer.controls.settings.save();
+                }
+                InGameMenuAction::ToggleVibrate => {
+                    let next = !self.touch_layer.controls.settings.vibrate;
+                    self.touch_layer.controls.settings.vibrate = next;
+                    let _ = self.touch_layer.controls.settings.save();
+                    if next {
+                    } else {
+                        
+                    }
+                }
+                InGameMenuAction::ToggleAutoJump => {
+                    let next = !self.touch_layer.controls.settings.auto_jump;
+                    self.touch_layer.controls.settings.auto_jump = next;
+                    self.settings.auto_jump = next;
+                    if let Some(player) = &mut self.player {
+                        player.auto_jump_enabled = next;
+                    }
+                    let _ = self.touch_layer.controls.settings.save();
+                }
+                InGameMenuAction::ToggleGyro => {
+                    self.touch_layer.controls.settings.gyroscope = !self.touch_layer.controls.settings.gyroscope;
+                    let _ = self.touch_layer.controls.settings.save();
+                }
+                InGameMenuAction::ToggleVirtualMouse => {
+                    let next = !self.touch_layer.controls.settings.virtual_mouse_enabled;
+                    self.touch_layer.controls.settings.virtual_mouse_enabled = next;
+                    self.touch_layer.ui.pointer_off = !next;
+                    if !next {
+                        self.touch_layer.ui.goy_in_game_mouse = false;
+                    }
+                    let _ = self.touch_layer.controls.settings.save();
+                }
+                InGameMenuAction::SetVirtualMouseSpeed(spd) => {
+                    self.touch_layer.controls.settings.virtual_mouse_sensitivity = spd.clamp(0.25, 3.00);
+                    let _ = self.touch_layer.controls.settings.save();
+                }
+                InGameMenuAction::StepVirtualMouseSpeed(dir) => {
+                    self.touch_layer.controls.settings.virtual_mouse_sensitivity =
+                        (self.touch_layer.controls.settings.virtual_mouse_sensitivity + dir as f32 * 0.25)
+                            .clamp(0.25, 3.00);
+                    let _ = self.touch_layer.controls.settings.save();
+                }
+                InGameMenuAction::SetVirtualMousePointerSize(scale) => {
+                    self.touch_layer.controls.settings.virtual_mouse_pointer_scale = scale.clamp(0.5, 2.0);
+                    let _ = self.touch_layer.controls.settings.save();
+                }
+                InGameMenuAction::SetGyroSensitivity(val) => {
+                    self.touch_layer.controls.settings.gyro_sensitivity = val.clamp(0.10, 3.00);
+                    let _ = self.touch_layer.controls.settings.save();
+                }
+                InGameMenuAction::StepGyroSensitivity(dir) => {
+                    self.touch_layer.controls.settings.gyro_sensitivity =
+                        (self.touch_layer.controls.settings.gyro_sensitivity + dir as f32 * 0.20)
+                            .clamp(0.20, 3.00);
+                    let _ = self.touch_layer.controls.settings.save();
+                }
+                InGameMenuAction::SetTouchSensitivity(sens) => {
+                    self.touch_layer.controls.settings.sensitivity = sens.clamp(0.10, 3.00);
+                    let _ = self.touch_layer.controls.settings.save();
+                }
+                InGameMenuAction::StepTouchSensitivity(dir) => {
+                    self.touch_layer.controls.settings.sensitivity =
+                        (self.touch_layer.controls.settings.sensitivity + dir as f32 * 0.15).clamp(0.10, 3.0);
+                    let _ = self.touch_layer.controls.settings.save();
+                }
+                InGameMenuAction::SetButtonScale(val) => {
+                    self.touch_layer.controls.settings.button_scale = val.clamp(0.50, 2.00);
+                    let _ = self.touch_layer.controls.settings.save();
+                }
+                InGameMenuAction::StepButtonScale(dir) => {
+                    self.touch_layer.controls.settings.button_scale =
+                        (self.touch_layer.controls.settings.button_scale + dir as f32 * 0.10).clamp(0.5, 2.0);
+                    let _ = self.touch_layer.controls.settings.save();
+                }
+                InGameMenuAction::SetResolutionScale(pct) => {
+                    let clamped = pct.clamp(25, 100);
+                    let changed = self.touch_layer.controls.settings.resolution_scale_percent != clamped
+                        || self.settings.horizon.resolution_scale != clamped;
+                    self.touch_layer.controls.settings.resolution_scale_percent = clamped;
+                    self.settings.horizon.resolution_scale = clamped;
+                    if let Some(r) = self.renderer.as_mut() {
+                        super::frame_autotune::apply_world_post(r, &self.settings.horizon, clamped);
+                    }
+                    if changed {
+                        let _ = self.touch_layer.controls.settings.save();
+                    }
+                }
+                InGameMenuAction::ToggleGameAnimations => {
+                    let next = !self.touch_layer.controls.settings.disable_game_animations;
+                    self.touch_layer.controls.settings.disable_game_animations = next;
+                    horizon_client::android_ui_theme::motion::set_game_animations_disabled(next);
+                    let _ = self.touch_layer.controls.settings.save();
+                    if let Some(r) = self.renderer.as_mut() {
+                        r.animated_textures = self.settings.horizon.animated_textures && !next;
+                    }
+                }
+                InGameMenuAction::TriggerKey(key) => {
+                    self.android_key(key);
+                }
+                InGameMenuAction::OpenKeyboard => {}
+                _ => {}
+        }
+        let _ = self.touch_layer.controls.settings.save();
+    }
+
+    /// The floating menu, over everything.
+    pub(super) fn draw_touch_overlay(&self, batch: &mut HudBatch) {
+        let l = &self.touch_layer;
+        if l.controls.editor.is_none() {
+            l.ui
+                .draw_floating_menu(batch, &self.gui.atlas, &l.controls.settings);
+        }
+    }
+
     fn touch_in_world(&mut self, touch: &Touch, [w, h]: [u32; 2]) {
         let started = touch.phase == TouchPhase::Started;
         let ended = matches!(touch.phase, TouchPhase::Ended | TouchPhase::Cancelled);
@@ -230,11 +503,25 @@ impl Game<'_> {
             self.last_input = Instant::now();
         }
         let c = &mut self.touch_layer.controls;
-        if std::mem::take(&mut c.settings_requested) || std::mem::take(&mut c.chat_requested) {
-            self.pad.inject_touch_tap(Button::Start);
+        let (chat, settings, debug, perspective) = (
+            std::mem::take(&mut c.chat_requested),
+            std::mem::take(&mut c.settings_requested),
+            std::mem::take(&mut c.debug_requested),
+            std::mem::take(&mut c.perspective_requested),
+        );
+        if chat {
+            self.audio.play_button_click();
+            self.touch_release_world();
+            self.android_key(winit::keyboard::KeyCode::KeyT);
+        } else if settings {
+            self.audio.play_button_click();
+            self.touch_release_world();
+            self.android_open_options();
+        } else if debug {
+            self.android_key(winit::keyboard::KeyCode::F3);
+        } else if perspective {
+            self.android_key(winit::keyboard::KeyCode::F5);
         }
-        c.debug_requested = false;
-        c.perspective_requested = false;
     }
 
     /// Once per frame: the controls' held state is the virtual pad's.
@@ -243,7 +530,13 @@ impl Game<'_> {
             self.touch_release_world();
             return;
         }
-        if !self.touch_layer.active {
+        let editing = self.touch_layer.controls.editor.is_some();
+        if self.touch_layer.editor_open && !editing {
+            // The layout editor closed: what it changed is kept.
+            let _ = self.touch_layer.controls.settings.save();
+        }
+        self.touch_layer.editor_open = editing;
+        if editing || !self.touch_layer.active {
             return;
         }
         let c = &mut self.touch_layer.controls;

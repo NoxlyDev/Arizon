@@ -286,6 +286,16 @@ impl Game<'_> {
                 Unclaimed::Passes => {}
             }
         }
+        // Android's back gesture is Escape: it closes the screen that is open, or opens the pause menu.
+        #[cfg(target_os = "android")]
+        if let WindowEvent::KeyboardInput { event: key, .. } = &mut event
+            && (key.physical_key == winit::keyboard::PhysicalKey::Code(KeyCode::BrowserBack)
+                || key.logical_key
+                    == winit::keyboard::Key::Named(winit::keyboard::NamedKey::BrowserBack))
+        {
+            key.physical_key = winit::keyboard::PhysicalKey::Code(KeyCode::Escape);
+            key.logical_key = winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape);
+        }
         follow_keymap(&mut event);
         #[cfg(target_os = "android")]
         if let WindowEvent::Touch(touch) = event {

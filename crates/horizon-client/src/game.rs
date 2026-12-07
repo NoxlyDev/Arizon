@@ -5380,6 +5380,8 @@ impl Game<'_> {
         if show_hud {
             self.draw_pad_guide(batch, guide_from);
         }
+        #[cfg(target_os = "android")]
+        self.draw_touch_overlay(batch);
     }
 
     pub(super) fn close_container(&mut self) {
