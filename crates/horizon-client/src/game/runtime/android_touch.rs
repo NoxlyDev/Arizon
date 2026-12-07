@@ -8,9 +8,31 @@ use horizon_client::touch::TouchControls;
 use horizon_client_input::gamepad::Button;
 use winit::event::{Touch, TouchPhase};
 
+/// A finger in a menu: a tap is a click; a vertical drag scrolls (the wheel); a horizontal
+/// drag is a held press (sliders).
+#[derive(Default, Clone, Copy, PartialEq)]
+enum MenuMode {
+    #[default]
+    Undecided,
+    Scroll,
+    Press,
+}
+#[derive(Default)]
+struct MenuTouch {
+    start: [f64; 2],
+    last_y: f64,
+    carry: f64,
+    mode: MenuMode,
+}
+/// A drag shorter than this many device pixels is still a tap.
+const MENU_SLOP: f64 = 14.0;
+/// Device pixels of drag per wheel line.
+const MENU_LINE: f64 = 48.0;
+
 pub(crate) struct TouchLayer {
     controls: TouchControls,
     menu_finger: Option<u64>,
+    menu: MenuTouch,
     /// A world finger is down, so `touch_frame` feeds the pad.
     active: bool,
 }
@@ -25,6 +47,7 @@ impl Default for TouchLayer {
         Self {
             controls,
             menu_finger: None,
+            menu: MenuTouch::default(),
             active: false,
         }
     }
@@ -52,32 +75,112 @@ impl Game<'_> {
             self.touch_in_world(&touch, [size.width, size.height]);
             return;
         }
-        // A menu: the finger is the pointer; a touch is a press of the left button.
+        // A menu: the finger is the pointer. A tap is a click, a vertical drag scrolls.
         self.touch_release_world();
         let device_id = touch.device_id;
-        let moved = WindowEvent::CursorMoved {
+        let at = |position| WindowEvent::CursorMoved {
             device_id,
-            position: touch.location,
+            position,
         };
-        self.handle_window_event_as(event_loop, id, moved, origin);
-        let state = match touch.phase {
-            TouchPhase::Started => Some(ElementState::Pressed),
-            TouchPhase::Ended | TouchPhase::Cancelled => Some(ElementState::Released),
-            TouchPhase::Moved => None,
+        let button = |state| WindowEvent::MouseInput {
+            device_id,
+            state,
+            button: MouseButton::Left,
         };
-        if let Some(state) = state {
-            let own = &mut self.touch_layer.menu_finger;
-            match state {
-                ElementState::Pressed if own.is_none() => *own = Some(touch.id),
-                ElementState::Released if *own == Some(touch.id) => *own = None,
-                _ => return,
+        let (x, y) = (touch.location.x, touch.location.y);
+        match touch.phase {
+            TouchPhase::Started => {
+                if self.touch_layer.menu_finger.is_some() {
+                    return;
+                }
+                self.touch_layer.menu_finger = Some(touch.id);
+                self.touch_layer.menu = MenuTouch {
+                    start: [x, y],
+                    last_y: y,
+                    carry: 0.0,
+                    mode: MenuMode::Undecided,
+                };
+                self.handle_window_event_as(event_loop, id, at(touch.location), origin);
             }
-            let click = WindowEvent::MouseInput {
-                device_id,
-                state,
-                button: MouseButton::Left,
-            };
-            self.handle_window_event_as(event_loop, id, click, origin);
+            TouchPhase::Moved if self.touch_layer.menu_finger == Some(touch.id) => {
+                let m = &mut self.touch_layer.menu;
+                if m.mode == MenuMode::Undecided {
+                    let (dx, dy) = (x - m.start[0], y - m.start[1]);
+                    if dx.hypot(dy) < MENU_SLOP {
+                        return;
+                    }
+                    if dy.abs() >= dx.abs() {
+                        m.mode = MenuMode::Scroll;
+                    } else {
+                        m.mode = MenuMode::Press;
+                        let start = winit::dpi::PhysicalPosition::new(m.start[0], m.start[1]);
+                        self.handle_window_event_as(event_loop, id, at(start), origin);
+                        self.handle_window_event_as(
+                            event_loop,
+                            id,
+                            button(ElementState::Pressed),
+                            origin,
+                        );
+                    }
+                }
+                let m = &mut self.touch_layer.menu;
+                match m.mode {
+                    MenuMode::Scroll => {
+                        // Content follows the finger: dragging up scrolls down.
+                        m.carry += y - m.last_y;
+                        m.last_y = y;
+                        let lines = (m.carry / MENU_LINE).trunc();
+                        if lines != 0.0 {
+                            m.carry -= lines * MENU_LINE;
+                            let wheel = WindowEvent::MouseWheel {
+                                device_id,
+                                delta: winit::event::MouseScrollDelta::LineDelta(
+                                    0.0,
+                                    lines as f32,
+                                ),
+                                phase: TouchPhase::Moved,
+                            };
+                            self.handle_window_event_as(event_loop, id, wheel, origin);
+                        }
+                    }
+                    _ => {
+                        self.handle_window_event_as(event_loop, id, at(touch.location), origin);
+                    }
+                }
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled
+                if self.touch_layer.menu_finger == Some(touch.id) =>
+            {
+                self.touch_layer.menu_finger = None;
+                let cancelled = touch.phase == TouchPhase::Cancelled;
+                match self.touch_layer.menu.mode {
+                    MenuMode::Undecided if !cancelled => {
+                        self.handle_window_event_as(event_loop, id, at(touch.location), origin);
+                        self.handle_window_event_as(
+                            event_loop,
+                            id,
+                            button(ElementState::Pressed),
+                            origin,
+                        );
+                        self.handle_window_event_as(
+                            event_loop,
+                            id,
+                            button(ElementState::Released),
+                            origin,
+                        );
+                    }
+                    MenuMode::Press => {
+                        self.handle_window_event_as(
+                            event_loop,
+                            id,
+                            button(ElementState::Released),
+                            origin,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
         }
     }
 

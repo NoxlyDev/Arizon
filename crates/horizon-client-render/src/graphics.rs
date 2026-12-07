@@ -1056,6 +1056,25 @@ impl Graphics {
         let mut g: Self = fs::read_to_string(dir.join(FILE))
             .map(|t| Self::parse(&t))
             .unwrap_or_default();
+        // A phone's GPU can't fill 2340x1080 at a playable rate (the first builds measured
+        // a 40 ms GPU frame at 100%): once per install, the world renders at a floor of 55%
+        // that rises toward the native size while the GPU keeps the target. The player's own
+        // choice afterwards is kept (the marker only stops this from running again).
+        #[cfg(target_os = "android")]
+        {
+            let tuned = dir.join("horizon-android-graphics-v1");
+            if !tuned.exists() {
+                g.resolution_scale = 55;
+                g.dynamic_resolution = true;
+                g.target_fps = 45;
+                g.fxaa = false;
+                g.taa = false;
+                g.msaa4x = false;
+                g.hdr = HdrMode::Off;
+                let _ = fs::write(&tuned, b"1");
+                g.save(dir);
+            }
+        }
         let marker = dir.join(HDR_MARKER);
         if let Ok(text) = fs::read_to_string(&marker)
             && fs::remove_file(&marker).is_ok()
