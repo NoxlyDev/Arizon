@@ -1262,7 +1262,7 @@ impl Launcher {
             let game_home = self.catalog.config.game_home(&self.home);
             let prev_cwd = std::env::current_dir().ok();
             let _ = std::env::set_current_dir(&game_home);
-            let mut b = HudBatch::new([r.config.width, r.config.height]);
+            let mut b = HudBatch::scratch([r.config.width, r.config.height]);
             tc.viewport(r.config.width, r.config.height);
             let profile_name = tc.settings.active_profile.clone();
             horizon_client::touch_ui::draw_hud_editor(tc, &mut b, &gui.atlas, &profile_name, None);
@@ -1275,7 +1275,7 @@ impl Launcher {
             return Ok(());
         }
 
-        let mut b = HudBatch::new([r.config.width, r.config.height]);
+        let mut b = HudBatch::scratch([r.config.width, r.config.height]);
         let mut ui = Ui::mobile(&gui.atlas, &mut b, (0.0, 0.0));
         // Keep ui.w and ui.h synchronized with Launcher::ui_density(). When the soft keyboard is
         // active, compute ime_top_dp and bias scroll offsets / modal Y positions instead of shrinking ui.h.
@@ -7005,7 +7005,7 @@ impl Launcher {
         let (Some(r), Some(gui)) = (&self.renderer, &self.gui) else {
             return Ok(());
         };
-        let mut b = HudBatch::new([r.config.width, r.config.height]);
+        let mut b = HudBatch::scratch([r.config.width, r.config.height]);
         let ui = Ui::mobile(&gui.atlas, &mut b, (0.0, 0.0));
         let p = self.focus.and_then(|index| self.targets.get(index)).map_or(
             [
@@ -7043,7 +7043,9 @@ impl Launcher {
         if action.is_some() && horizon_client::official_install::ready(&self.home) {
             let audio = self.audio.get_or_insert_with(|| {
                 let mut audio = horizon_client::audio::Audio::new(
-                    &self.home.join(".local/horizon-client/26.3"),
+                    &horizon_client::resource_source::ResourceSource::directory(
+                        self.home.join(".local/horizon-client/26.3"),
+                    ),
                 );
                 let settings = horizon_client::settings::Settings::load(
                     &self
@@ -8775,7 +8777,7 @@ impl Launcher {
         let (Some(r), Some(gui)) = (&self.renderer, &self.gui) else {
             return 1.0;
         };
-        let mut batch = HudBatch::new([r.config.width, r.config.height]);
+        let mut batch = HudBatch::scratch([r.config.width, r.config.height]);
         Ui::mobile(&gui.atlas, &mut batch, (0.0, 0.0)).density
     }
 
@@ -8807,7 +8809,7 @@ impl Launcher {
             let _ = std::env::set_current_dir(&game_home);
             if let (Some(tc), Some(gui)) = (&mut self.control_editor, &self.gui) {
                 tc.viewport(rw, rh);
-                let mut b = HudBatch::new([rw, rh]);
+                let mut b = HudBatch::scratch([rw, rh]);
                 let norm = [
                     (t.location.x as f32 / rw as f32).clamp(0.0, 1.0),
                     (t.location.y as f32 / rh as f32).clamp(0.0, 1.0),

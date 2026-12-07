@@ -299,6 +299,26 @@ impl Pads {
         edges
     }
 
+    /// Android's touch layer: its virtual sticks, held until the next call.
+    pub(super) fn inject_sticks(&mut self, left: [f32; 2], right: [f32; 2]) {
+        self.injected.left = left;
+        self.injected.right = right;
+    }
+    /// Android's touch layer: a button (a trigger too) held or let go.
+    pub(super) fn inject_touch_button(&mut self, button: Button, down: bool) {
+        self.injected.set(button, down);
+        let value = if down { 1.0 } else { 0.0 };
+        match button {
+            Button::LeftTrigger => self.injected.triggers[0] = value,
+            Button::RightTrigger => self.injected.triggers[1] = value,
+            _ => {}
+        }
+    }
+    /// Android's touch layer: a button pressed for one poll.
+    pub(super) fn inject_touch_tap(&mut self, button: Button) {
+        self.inject_touch_button(button, true);
+        self.taps.push(button);
+    }
     /// A replay's pad button, in place of `pad`'s line.
     pub(super) fn inject_button(&mut self, button: Button, down: bool) {
         self.injected.set(button, down);

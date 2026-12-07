@@ -16,6 +16,10 @@ horizon-client-input = { path = "../horizon-client-input" }
 horizon-anticheat = { path = "../horizon-anticheat" }
 horizon-client = { path = "../horizon-client", default-features = false }
 android_logger = "0.15"
+horizon-engine-slots = { path = "../horizon-engine-slots" }
+mod-api = { package = "horizon-mod-api", path = "../horizon-mod-api" }
+mod-render = { package = "horizon-mod-render", path = "../horizon-mod-render" }
+horizon-hooks = { path = "../horizon-hooks" }
 regex = "1"
 horizon-hdr = { path = "../horizon-hdr" }
 horizon-shader-api = { path = "../horizon-shader-api" }

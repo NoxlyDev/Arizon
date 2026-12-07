@@ -59,12 +59,46 @@ pub(crate) fn start(
         horizon_client::android_runtime::set_prefer_vulkan(true);
     }
     horizon_client::android_runtime::configure_gpu(request.gpu_batching);
-    crate::game::android_reset_bundled_mods();
-    let result = crate::game::android_game(request.arguments());
+    horizon_client::game::android_reset_bundled_mods();
+    let result = run_startup(request.arguments());
     if result.is_err() {
         let _ = std::env::set_current_dir(previous);
     }
     result
+}
+/// The desktop host's startup (`horizon-mod-host`) for a game with no code mods: the same
+/// engine hooks and registration, parked at the loading screen for the Android window loop.
+#[cfg(target_os = "android")]
+fn run_startup(
+    arguments: Vec<String>,
+) -> horizon_client::Result<Box<dyn winit::application::ApplicationHandler>> {
+    let startup = horizon_client::entry::prepare_android(arguments)?;
+    mod_api::__private::initialize()?;
+    horizon_engine_slots::install_platform(horizon_engine_slots::Platform {
+        install_packages: mod_api::__private::install_packages,
+        install_registration_data: mod_api::__private::install_registration_data,
+        install_parts: mod_api::__private::install_parts,
+        profiler_is_enabled: mod_api::__private::profiler::is_enabled,
+        profiler_start: mod_api::__private::profiler::start,
+        profiler_stop: mod_api::__private::profiler::stop,
+        profiler_summary: mod_api::__private::profiler::summary,
+        profiler_firefox_profile: mod_api::__private::profiler::firefox_profile,
+    })?;
+    mod_render::render::install();
+    horizon_client::entry::start(
+        horizon_mods::runtime::Runtime::default(),
+        |_, _| {
+            mod_api::__private::install(Vec::new().into());
+            (Vec::new(), ())
+        },
+        horizon_client::entry::CodeRuntime {
+            initialize: |_| {},
+            refusal: |_| None,
+            startup_refused: |_| false,
+        },
+        startup,
+    );
+    horizon_client::game::android_take_app().ok_or_else(|| "the game did not start".into())
 }
 #[cfg(test)]
 mod tests {

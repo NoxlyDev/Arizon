@@ -344,7 +344,7 @@ impl Config {
             settings.horizon.upload_budget_kib = 2048;
         }
         settings.horizon.cave_culling = true;
-        settings.horizon.entity_culling = true;
+        settings.horizon.entity_culling = horizon_client::graphics::EntityCullingMode::Synchronous;
         settings.horizon.resolution_scale = self.render_scale.percent().clamp(25, 100);
         match self.renderer {
             RendererMode::OpenGl => {
@@ -2181,11 +2181,6 @@ impl Catalog {
                 && project.source == browser::SourceId::Modrinth
             {
                 crate::shader_catalog::install(source.as_ref(), &project, &game, &report)?
-            } else if project.kind == Kind::Shader
-                && project.source == browser::SourceId::Horizon
-                && horizon_shader_api::builtin_shader_pack(&project.id).is_some()
-            {
-                crate::shader_catalog::install_horizon_builtin_shader(&project, &game, &report)?
             } else if project.kind == Kind::Mod
                 && project.source == browser::SourceId::Horizon
             {
@@ -2824,17 +2819,20 @@ impl Catalog {
                     self.config.touch_name_changed();
                 }
             }
-            Output::Key(_) => {}
-            Output::Enter | Output::Close => {
+            Output::Key(_)
+            | Output::Complete
+            | Output::Previous
+            | Output::Next => {}
+            Output::Enter | Output::Done | Output::Close => {
                 if self.editing == Some("fm_rename") {
-                    if matches!(out, Output::Enter) {
+                    if matches!(out, Output::Enter | Output::Done) {
                         self.fm_submit_rename(home);
                     } else {
                         self.editing = None;
                     }
                     return;
                 } else if self.editing == Some("fm_new_folder") {
-                    if matches!(out, Output::Enter) {
+                    if matches!(out, Output::Enter | Output::Done) {
                         self.fm_submit_new_folder(home);
                     } else {
                         self.editing = None;
@@ -2846,7 +2844,7 @@ impl Catalog {
                     return;
                 } else if self.editing == Some("compiler_query") {
                     self.editing = None;
-                    if matches!(out, Output::Enter) && !self.compiler_query.trim().is_empty() {
+                    if matches!(out, Output::Enter | Output::Done) && !self.compiler_query.trim().is_empty() {
                         self.run_compiler_from_query(home);
                     }
                     return;
@@ -2864,7 +2862,7 @@ impl Catalog {
                 } else if is_name {
                     self.config.touch_name_changed();
                 } else if is_profile_name {
-                    if matches!(out, Output::Enter)
+                    if matches!(out, Output::Enter | Output::Done)
                         && (self.config.preset_edit_mode == "copy"
                             || self.config.preset_edit_mode == "edit")
                     {

@@ -287,6 +287,11 @@ impl Game<'_> {
             }
         }
         follow_keymap(&mut event);
+        #[cfg(target_os = "android")]
+        if let WindowEvent::Touch(touch) = event {
+            self.android_touch(event_loop, id, origin, touch);
+            return;
+        }
         // MacosUtil.setCtrlClickEmulatesRightClick: Control + left click is a right click.
         if let WindowEvent::MouseInput { state, button, .. } = &mut event
             && *button == MouseButton::Left
@@ -414,6 +419,8 @@ impl Game<'_> {
     /// winit's `about_to_wait`: what happens between frames (stop requests, the closing
     /// save, world entry, the control socket, pads), then the next frame.
     pub(super) fn idle(&mut self, event_loop: &dyn EventLoopCtl) {
+        #[cfg(target_os = "android")]
+        self.touch_frame();
         // A splitscreen player's game has nothing to save: P1's shuts the process down.
         let client_quit = self.client_quit.get();
         if !self.options.split_guest

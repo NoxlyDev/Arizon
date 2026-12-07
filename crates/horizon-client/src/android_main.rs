@@ -77,7 +77,7 @@ mod backend {
         data_dir()
     }
     pub fn game_mod_api_level() -> Option<u32> {
-        Some(horizon_mods::api_level::LEVEL)
+        None
     }
     pub fn data_dir() -> std::path::PathBuf {
         HOME.get().expect("android_main sets account home").clone()
@@ -197,7 +197,6 @@ fn init_logging() {
 
 #[unsafe(no_mangle)]
 fn android_main(app: AndroidApp) {
-    horizon_client::mod_api::install_runtime_hooks(Default::default());
     use winit::platform::android::activity::input::Axis;
     for axis in [
         Axis::Vscroll,

@@ -328,7 +328,6 @@ impl Launcher {
         self.prepared_session = None;
         self.launching = false;
         self.launch_pending_tick = false;
-        horizon_client::discord_presence::stop();
         horizon_client::android_ui_theme::reset_atlas();
         self.cursor = (0.0, 0.0);
         self.drag = None;
@@ -402,30 +401,22 @@ impl Launcher {
         } else {
             self.home.join("installer")
         };
-        // Discover the adapter limit before packing any shared sprites.
+        let source = horizon_client::resource_source::ResourceSource::directory(atlas_root);
+        let gui = game::UiResources::load(&source)?;
         let mut renderer = game::loading_renderer(
             window.clone(),
             false,
-            None,
-            None,
+            Some(&gui.atlas),
+            Some(&gui.panorama),
             None,
             if self.catalog.config.renderer == crate::catalog::RendererMode::OpenGl {
                 horizon_client::graphics::GraphicsApi::OpenGl
             } else {
                 horizon_client::graphics::GraphicsApi::Auto
             },
+            false,
+            Default::default(),
         )?;
-        let gui = game::UiResources {
-            atlas: HudAtlas::build(&atlas_root)?,
-            panorama: Arc::new(horizon_client::gfx::panorama::Faces {
-                size: 1,
-                pixels: [0u8; 4].repeat(6),
-            }),
-            sounds: Some(horizon_client::sound_events::SoundRegistry::load(
-                &atlas_root,
-            )),
-        };
-        renderer.set_loading_ui(&gui.atlas, gui.panorama.as_ref())?;
         let uncapped = self.catalog.config.max_fps_mode && !self.catalog.config.battery_perf_mode;
         renderer.set_present_mode(
             !uncapped,
@@ -590,11 +581,8 @@ impl Launcher {
                 if let Some(dir) = keypad_path.parent() {
                     std::fs::create_dir_all(dir)?;
                 }
-                horizon_client::keypad::Settings {
-                    enabled: true,
-                    ..Default::default()
-                }
-                .save(&keypad_path)?;
+                // The keypad overlay of the old engine has no counterpart in this one yet.
+                std::fs::write(&keypad_path, "{}")?;
             }
             self.catalog.config.keypad_controls = false;
             let game_home = self.catalog.config.game_home(&self.home);
@@ -765,7 +753,8 @@ impl ApplicationHandler for Launcher {
         }
         self.drag = None;
         if let Some(renderer) = &mut self.renderer {
-            renderer.suspend_surface();
+            renderer.release_surface();
+            renderer.suspended = true;
         }
     }
     fn window_event(&mut self, events: &ActiveEventLoop, id: WindowId, event: WindowEvent) {

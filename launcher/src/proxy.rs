@@ -52,7 +52,7 @@ pub fn refuse(spec: &str) -> Option<String> {
     if spec.is_empty() {
         return None;
     }
-    if horizon_port_pack::net::socks(spec) {
+    if spec.to_ascii_lowercase().starts_with("socks") {
         return Some(format!(
             "{} is a SOCKS proxy; Horizon downloads through an HTTP proxy, such as the \
              http:// address your proxy app also listens on.",

@@ -70,9 +70,8 @@ use event_loop::EventLoopCtl;
 use hand::interact_location;
 pub(crate) use hit::Hit;
 use horizon_client::random_source;
-use loading_window::{
-    build_renderer, loading_frame, loading_renderer, prepare_renderer_textures, start_game,
-};
+use loading_window::{build_renderer, prepare_renderer_textures, start_game};
+pub use loading_window::{loading_frame, loading_renderer};
 use resource_loader::{
     EntityModels, GameCpuResources, Loaded, LoaderMsg, PendingWorldEntry, WorldRestLoader,
     run_loading, write_report,
@@ -1174,6 +1173,9 @@ struct Game<'a> {
     last_input: Instant,
     /// Controllers (Horizon's own).
     pad: pad::Pads,
+    /// Android's fingers (`runtime/android_touch.rs`).
+    #[cfg(target_os = "android")]
+    touch_layer: android_touch::TouchLayer,
     /// The registered input source, this player's own (`None`: the pad modules answer).
     input_source: Option<Box<dyn horizon_client::input_source::InputSource>>,
     frames: u64,
@@ -11245,6 +11247,8 @@ impl<'a> Game<'a> {
             previous: now,
             last_input: now,
             pad: Default::default(),
+            #[cfg(target_os = "android")]
+            touch_layer: Default::default(),
             input_source: play_input::input_source(role),
             frames: 0,
             glint_frame: Default::default(),
@@ -11765,6 +11769,24 @@ fn hwnd(window: &Window) -> Option<isize> {
 }
 
 pub use launch_api::{UsageError, exit_code};
+
+#[cfg(target_os = "android")]
+thread_local! {
+    /// The game `run_loading` built, for the Android host's own window loop to drive.
+    static ANDROID_APP: std::cell::RefCell<Option<App>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Android: the game parked by startup, to hand to the host's event loop.
+#[cfg(target_os = "android")]
+pub fn android_take_app() -> Option<Box<dyn winit::application::ApplicationHandler>> {
+    ANDROID_APP
+        .with(|slot| slot.borrow_mut().take())
+        .map(|app| Box::new(app) as Box<dyn winit::application::ApplicationHandler>)
+}
+
+/// Android: the bundled mods are not unpacked in this port yet.
+#[cfg(target_os = "android")]
+pub fn android_reset_bundled_mods() {}
 
 pub(crate) fn run_with(
     options: Options,

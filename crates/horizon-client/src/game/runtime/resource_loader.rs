@@ -302,6 +302,11 @@ pub(super) fn run_loading(
         error: None,
     };
     let mut app = App::Loading(Box::new(loading));
+    if cfg!(target_os = "android") {
+        #[cfg(target_os = "android")]
+        super::ANDROID_APP.with(|slot| *slot.borrow_mut() = Some(app));
+        return Ok(());
+    }
     let result = EventLoop::new()?.run_app(&mut app);
     narrator::stop();
     match &mut app {

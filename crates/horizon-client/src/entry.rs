@@ -50,6 +50,20 @@ pub fn prepare() -> Startup {
     }
 }
 
+/// Android's `prepare`: the same validation over an argument vector, in this process.
+#[cfg(target_os = "android")]
+pub fn prepare_android(arguments: Vec<String>) -> crate::Result<Startup> {
+    let mut command = std::process::Command::new("horizon");
+    command.args(arguments);
+    let launch = LaunchArguments::for_command(&command)?;
+    let options = game::Options::validate(launch.clone())?.ok_or("nothing to start")?;
+    Ok(Startup {
+        launch,
+        options,
+        _capture: None,
+    })
+}
+
 /// Refuse startup if any merged copy could not be installed, before loading any mod.
 /// Cells cannot roll back: each copy merges all requesting rows, so stopping the whole
 /// start is how we ensure none of a refused mod's rows run.
@@ -257,6 +271,10 @@ pub fn start<G>(
             game::exit_code::ERROR
         });
     }
+    // Android's window loop belongs to the host: the game is parked in `game::android_take_app`.
+    #[cfg(target_os = "android")]
+    return;
+    #[cfg(not(target_os = "android"))]
     horizon_hooks::engine::shutdown();
     logging::flush();
     // `/restart`: the world is saved; the supervisor reads this code as "start the game again".

@@ -753,7 +753,7 @@ impl Game<'_> {
         } else {
             return Ok(false);
         };
-        let mut b = HudBatch::new([size.width, size.height]);
+        let mut b = HudBatch::scratch([size.width, size.height]);
         let p = [t.location.x as f32 / b.scale, t.location.y as f32 / b.scale];
         if !self.pad.touch_ui.owns_relative(t.id)
             && !self.pad.touch_ui.owns_gesture(t.id)
