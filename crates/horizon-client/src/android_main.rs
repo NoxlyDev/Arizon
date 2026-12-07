@@ -195,8 +195,28 @@ fn init_logging() {
     }
 }
 
+/// The game thread's stack. The thread android-activity gives `android_main`
+/// is far smaller than a desktop main thread (8 MiB); entering a world
+/// overflowed it. Reserved, not committed: untouched pages cost nothing.
+const GAME_STACK_BYTES: usize = 64 * 1024 * 1024;
+
 #[unsafe(no_mangle)]
 fn android_main(app: AndroidApp) {
+    // Everything (the event loop included) runs on one big-stack thread;
+    // winit's Android backend needs only the AndroidApp, not this thread.
+    let game = std::thread::Builder::new()
+        .name("android_main".into())
+        .stack_size(GAME_STACK_BYTES)
+        .spawn(move || run(app));
+    match game {
+        Ok(handle) => {
+            let _ = handle.join();
+        }
+        Err(error) => log::error!("Cannot start the game thread: {error}"),
+    }
+}
+
+fn run(app: AndroidApp) {
     use winit::platform::android::activity::input::Axis;
     for axis in [
         Axis::Vscroll,
