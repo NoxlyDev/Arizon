@@ -1,0 +1,136 @@
+diff --git a/crates/horizon-client/src/mobs/path.rs b/crates/horizon-client/src/mobs/path.rs
+index 4a7d98a164..c8c1ec337b 100644
+--- a/crates/horizon-client/src/mobs/path.rs
++++ b/crates/horizon-client/src/mobs/path.rs
+@@ -313,18 +313,79 @@ pub struct Finder<'a, 'w> {
+     entity_depth: i32,
+ }
+ 
++#[derive(Default)]
++struct PathScratch {
++    nodes: Vec<Node>,
++    index: FxHashMap<(i32, i32, i32), u32>,
++    heap: Vec<u32>,
++    types: FxHashMap<(i32, i32, i32), PathType>,
++    statics: FxHashMap<(i32, i32, i32), PathType>,
++    collisions: FxHashMap<[u64; 6], bool>,
++}
++
++std::thread_local! {
++    static PATH_SCRATCH: std::cell::RefCell<PathScratch> =
++        std::cell::RefCell::new(PathScratch::default());
++}
++
++impl Drop for Finder<'_, '_> {
++    fn drop(&mut self) {
++        const MAX_RETAIN: usize = 2048;
++        self.nodes.clear();
++        self.index.clear();
++        self.heap.clear();
++        self.types.clear();
++        let mut statics = self.statics.take();
++        statics.clear();
++        self.collisions.clear();
++        if self.nodes.capacity() > MAX_RETAIN {
++            self.nodes.shrink_to(MAX_RETAIN);
++        }
++        if self.index.capacity() > MAX_RETAIN {
++            self.index.shrink_to(MAX_RETAIN);
++        }
++        if self.heap.capacity() > MAX_RETAIN {
++            self.heap.shrink_to(MAX_RETAIN);
++        }
++        if self.types.capacity() > MAX_RETAIN {
++            self.types.shrink_to(MAX_RETAIN);
++        }
++        if statics.capacity() > MAX_RETAIN {
++            statics.shrink_to(MAX_RETAIN);
++        }
++        if self.collisions.capacity() > MAX_RETAIN {
++            self.collisions.shrink_to(MAX_RETAIN);
++        }
++        let _ = PATH_SCRATCH.try_with(|cell| {
++            if let Ok(mut s) = cell.try_borrow_mut() {
++                s.nodes = std::mem::take(&mut self.nodes);
++                s.index = std::mem::take(&mut self.index);
++                s.heap = std::mem::take(&mut self.heap);
++                s.types = std::mem::take(&mut self.types);
++                s.statics = statics;
++                s.collisions = std::mem::take(&mut self.collisions);
++            }
++        });
++    }
++}
++
+ impl<'a, 'w> Finder<'a, 'w> {
+     pub fn new(w: &'a MobWorld<'w>, mob: &'a PathMob, eval: Evaluator) -> Self {
++        let scratch = PATH_SCRATCH
++            .try_with(|cell| cell.try_borrow_mut().ok().map(|mut s| std::mem::take(&mut *s)))
++            .ok()
++            .flatten()
++            .unwrap_or_default();
+         Self {
+             w,
+             mob,
+             eval,
+-            nodes: Vec::new(),
+-            index: FxHashMap::default(),
+-            heap: Vec::new(),
+-            types: FxHashMap::default(),
+-            statics: Default::default(),
+-            collisions: FxHashMap::default(),
++            nodes: scratch.nodes,
++            index: scratch.index,
++            heap: scratch.heap,
++            types: scratch.types,
++            statics: std::cell::RefCell::new(scratch.statics),
++            collisions: scratch.collisions,
+             entity_width: (mob.width + 1.0).floor() as i32,
+             entity_height: (mob.height + 1.0).floor() as i32,
+             entity_depth: (mob.width + 1.0).floor() as i32,
+@@ -1002,30 +1063,26 @@ impl<'a, 'w> Finder<'a, 'w> {
+         let open = |s: &Self, n: Option<u32>| n.is_some_and(|n| !s.nodes[n as usize].closed);
+         let malus =
+             |s: &Self, n: Option<u32>| n.is_some_and(|n| s.nodes[n as usize].cost_malus >= 0.0);
+-        // Direction.values(): down, up, north, south, west, east.
+-        let mut by_dir: FxHashMap<(i32, i32, i32), Option<u32>> = FxHashMap::default();
+-        for (dx, dy, dz) in [
+-            (0, -1, 0),
+-            (0, 1, 0),
+-            (0, 0, -1),
+-            (0, 0, 1),
+-            (-1, 0, 0),
+-            (1, 0, 0),
+-        ] {
+-            let n = self.swim_accepted(px + dx, py + dy, pz + dz);
+-            by_dir.insert((dx, dy, dz), n);
++        // Direction.values(): down, up, north, south, west, east (stack-only, no HashMap).
++        let down = self.swim_accepted(px, py - 1, pz);
++        let up = self.swim_accepted(px, py + 1, pz);
++        let north = self.swim_accepted(px, py, pz - 1);
++        let south = self.swim_accepted(px, py, pz + 1);
++        let west = self.swim_accepted(px - 1, py, pz);
++        let east = self.swim_accepted(px + 1, py, pz);
++        for n in [down, up, north, south, west, east] {
+             if open(self, n) {
+                 out.push(n.unwrap_or_default());
+             }
+         }
+-        for ((dx, dz), (cx, cz)) in [
+-            ((0, -1), (1, 0)),
+-            ((1, 0), (0, 1)),
+-            ((0, 1), (-1, 0)),
+-            ((-1, 0), (0, -1)),
++        for (a, b, dx, dz) in [
++            (north, east, 1, -1),
++            (east, south, 1, 1),
++            (south, west, -1, 1),
++            (west, north, -1, -1),
+         ] {
+-            if malus(self, by_dir[&(dx, 0, dz)]) && malus(self, by_dir[&(cx, 0, cz)]) {
+-                let d = self.swim_accepted(px + dx + cx, py, pz + dz + cz);
++            if malus(self, a) && malus(self, b) {
++                let d = self.swim_accepted(px + dx, py, pz + dz);
+                 if open(self, d) {
+                     out.push(d.unwrap_or_default());
+                 }

@@ -1,0 +1,13 @@
+diff --git a/crates/horizon-client/src/motion.rs b/crates/horizon-client/src/motion.rs
+index 5a3b80b02c..b4397e8094 100644
+--- a/crates/horizon-client/src/motion.rs
++++ b/crates/horizon-client/src/motion.rs
+@@ -5113,3 +5113,8 @@ mod tests {
+         );
+     }
+ }
++
++#[inline(never)]
++pub fn native_living_jump(entity: u32, kind: &str) {
++    crate::native_client_hooks::living_jump(entity, kind);
++}

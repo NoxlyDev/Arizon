@@ -1,0 +1,13 @@
+diff --git a/crates/horizon-protocol/src/resolver.rs b/crates/horizon-protocol/src/resolver.rs
+index f4f734bd1c..448bf9a63c 100644
+--- a/crates/horizon-protocol/src/resolver.rs
++++ b/crates/horizon-protocol/src/resolver.rs
+@@ -5,7 +5,7 @@
+ use crate::{Error, Result};
+ use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+ 
+-mod dns;
++pub(crate) mod dns;
+ 
+ #[derive(Debug)]
+ pub(crate) struct Resolved {

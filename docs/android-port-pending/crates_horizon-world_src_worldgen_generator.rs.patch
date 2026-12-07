@@ -1,0 +1,419 @@
+diff --git a/crates/horizon-world/src/worldgen/generator.rs b/crates/horizon-world/src/worldgen/generator.rs
+index a2fbee9488..ee9f0608a5 100644
+--- a/crates/horizon-world/src/worldgen/generator.rs
++++ b/crates/horizon-world/src/worldgen/generator.rs
+@@ -19,8 +19,8 @@ use super::{
+     biome_source::{BiomeSourceCatalog, ResolvedBiomeSource},
+     biome_temperature::{BiomeTemperature, BiomeTemperatureSettings},
+     carver::{CarverCatalog, WorldCarver, generate_carving_mask},
+-    carving::{CarvingBlocks, apply_carving_mask},
+-    climate::{ClimateSampler, decode_parameter, quantize},
++    carving::{CarvingBlocks, apply_carving_mask_ref},
++    climate::{ClimateSampler, ClimateVolume, decode_parameter, quantize},
+     decode_noise,
+     density::DensityRegistry,
+     generator_structures::Starts,
+@@ -29,7 +29,7 @@ use super::{
+         MaterialRuleError, MaterialRuleLibrary, MaterialSurfaceQueries,
+     },
+     material_extensions::{ExtensionBlocks, ExtensionNoises, MaterialExtensions},
+-    material_stage::{SurfaceInputs, TopMaterialInputs, build_surface},
++    material_stage::{SurfaceInputs, TopMaterialInputs, build_surface_ref},
+     material_surface::{ClayBandBlocks, MaterialSurface},
+     overrides::{self, WorldgenOverrides},
+     router::{NoiseRouter, RouterField, RouterSamplers},
+@@ -51,6 +51,7 @@ use horizon_core::{
+ };
+ use serde_json::Value;
+ use std::{
++    cell::RefCell,
+     collections::{BTreeMap, BTreeSet, HashMap},
+     fs, io,
+     path::Path,
+@@ -1291,8 +1292,8 @@ where
+             self.router.get(RouterField::Erosion).as_ref(),
+         );
+         let context = &mut worker.biome_context;
+-        let volume = resolver
+-            .prepare_volume(
++        let has_volume = resolver
++            .prepare_volume_into(
+                 context,
+                 [
+                     pos.x.wrapping_shl(4) >> 2,
+@@ -1300,8 +1301,10 @@ where
+                     pos.z.wrapping_shl(4) >> 2,
+                 ],
+                 [4, height >> 2, 4],
++                &mut worker.biome_volume,
+             )
+             .map_err(stage("biomes"))?;
++        let volume = has_volume.then(|| worker.biome_volume.as_ref()).flatten();
+         let ids = &self.data.biome_ids;
+         let blender = self.blender_at(pos);
+         // Names point into the source's parameter list: neighbouring quarts
+@@ -1316,7 +1319,7 @@ where
+                     return Ok(old);
+                 }
+                 let name = resolver
+-                    .sample_prepared(context, volume.as_ref(), quart)
++                    .sample_prepared(context, volume, quart)
+                     .map_err(|e| e.to_string())?;
+                 if let Some((pointer, id)) = last {
+                     if std::ptr::eq(pointer, name) {
+@@ -1434,7 +1437,7 @@ where
+             self.settings.sea_level,
+         );
+         let mut clock = std::time::Instant::now();
+-        let mut neighbors = Vec::with_capacity(9);
++        let mut neighbors: Vec<Arc<BiomeChunk<BiomeId>>> = Vec::with_capacity(9);
+         // The biome ids present, as a bitset: ascending like a sorted set.
+         let mut seen: Vec<u64> = Vec::new();
+         // Build the neighbours no other thread is building first, then wait
+@@ -1467,7 +1470,7 @@ where
+                     }
+                     section += 1;
+                 }
+-                neighbors.push((*chunk).clone());
++                neighbors.push(chunk);
+             }
+         }
+         let possible = seen.iter().enumerate().flat_map(|(word, &bits)| {
+@@ -1480,7 +1483,7 @@ where
+                 })
+             })
+         });
+-        let center = neighbors[4].clone();
++        let center = (*neighbors[4]).clone();
+         let biomes =
+             BiomeRegion::new(neighbors, obfuscate_seed(self.seed)).map_err(stage("biomes"))?;
+         let possible = possible.map(|id| data.biome_name(id).to_owned()).collect();
+@@ -1592,8 +1595,8 @@ where
+         }
+         worker.timings.structures += lap(&mut clock);
+         worker.timings.noise += lap(&mut clock);
+-        let mut aquifer: Box<dyn TerrainAquifer> = match &self.aquifer {
+-            Some(samplers) => Box::new(
++        let mut aquifer = match &self.aquifer {
++            Some(samplers) => ChunkAquifer::Noise(
+                 NoiseBasedAquifer::new(
+                     AquiferSamplers::new(samplers.clone()),
+                     self.picker,
+@@ -1606,7 +1609,7 @@ where
+                 )
+                 .map_err(stage("aquifer"))?,
+             ),
+-            None => Box::new(DisabledAquifer::new(
++            None => ChunkAquifer::Disabled(DisabledAquifer::new(
+                 self.picker,
+                 data.registry.default_state("minecraft:air").unwrap(),
+             )),
+@@ -1617,16 +1620,21 @@ where
+             volume,
+             self.router.get(RouterField::FinalDensity).as_ref(),
+             context,
+-            aquifer.as_mut(),
++            &mut aquifer,
+             self.settings.default_block,
+         )
+         .map_err(stage("noise"))?;
+         let generation = self.generation();
+         worker.timings.noise += lap(&mut clock);
+         if !self.identity_end_surface(pos) {
+-            build_surface(
++            worker.surface_biomes.reset(
++                pos,
++                self.settings.level_min_y,
++                self.settings.level_height,
++            );
++            build_surface_ref(
+                 &mut chunk,
+-                self.rule.clone(),
++                &self.rule,
+                 SurfaceInputs::<R, _> {
+                     generation,
+                     noise_volume: volume,
+@@ -1635,11 +1643,7 @@ where
+                         pipeline: self,
+                         temperatures: &mut worker.temperatures,
+                         biome: Biomes::Region(&biomes),
+-                        uniform_biomes: Some(UniformSurfaceBiomes::new(
+-                            pos,
+-                            self.settings.level_min_y,
+-                            self.settings.level_height,
+-                        )),
++                        uniform_biomes: Some(&mut worker.surface_biomes),
+                         possible: Some(possible),
+                     },
+                     preliminary_surface: self.preliminary.clone(),
+@@ -1665,10 +1669,10 @@ where
+                 self.router.get(RouterField::Erosion).as_ref(),
+             );
+             let mut biome_context = SamplerContext::default();
+-            apply_carving_mask(
++            apply_carving_mask_ref(
+                 &mut chunk,
+                 &mask,
+-                self.rule.clone(),
++                &self.rule,
+                 TopMaterialInputs::<R, _> {
+                     generation,
+                     root: self.root.clone(),
+@@ -1682,7 +1686,7 @@ where
+                     preliminary_surface: self.preliminary.clone(),
+                     density_context: context,
+                 },
+-                aquifer.as_mut(),
++                &mut aquifer,
+                 &data.carving_blocks,
+                 |[x, y, z]| blender.carving_filter(x, y, z).unwrap_or(true),
+             )
+@@ -1817,54 +1821,54 @@ where
+         let Ok(volume) = DensityVolume::new([1, height, 1], [x, min, z], [1; 3]) else {
+             return;
+         };
+-        let mut context = SamplerContext::cached();
+-        let mut aquifer: Box<dyn TerrainAquifer> = match &self.aquifer {
+-            Some(samplers) => match RegistryAquiferBlockStates::new(self.data.registry)
+-                .ok()
+-                .and_then(|blocks| {
+-                    NoiseBasedAquifer::new(
+-                        AquiferSamplers::new(samplers.clone()),
+-                        self.picker,
+-                        self.root
+-                            .from_hash_of("minecraft:aquifer")
+-                            .fork_positional(),
+-                        blocks,
+-                        volume,
+-                        &mut context,
+-                    )
++        NOISE_COLUMN_SCRATCH.with(|cell| {
++            let mut scratch = cell.borrow_mut();
++            let (context, density) = &mut *scratch;
++            context.reset();
++            let mut aquifer = match &self.aquifer {
++                Some(samplers) => match RegistryAquiferBlockStates::new(self.data.registry)
+                     .ok()
+-                }) {
+-                Some(aquifer) => Box::new(aquifer),
+-                None => return,
+-            },
+-            None => Box::new(DisabledAquifer::new(
+-                self.picker,
+-                self.data.registry.default_state("minecraft:air").unwrap(),
+-            )),
+-        };
+-        let mut density = vec![0.; height as usize];
+-        if self
+-            .router
+-            .get(RouterField::FinalDensity)
+-            .sample_volume(&mut context, &mut density, volume)
+-            .is_err()
+-        {
+-            return;
+-        }
+-        for y in (0..height).rev() {
+-            let state = aquifer
+-                .compute_substance(
+-                    &mut context,
+-                    [x, min + y, z],
+-                    f64::from(density[y as usize]),
+-                )
+-                .ok()
+-                .flatten()
+-                .unwrap_or(self.settings.default_block);
+-            if visit(min + y, state) {
++                    .and_then(|blocks| {
++                        NoiseBasedAquifer::new(
++                            AquiferSamplers::new(samplers.clone()),
++                            self.picker,
++                            self.root
++                                .from_hash_of("minecraft:aquifer")
++                                .fork_positional(),
++                            blocks,
++                            volume,
++                            context,
++                        )
++                        .ok()
++                    }) {
++                    Some(aquifer) => ChunkAquifer::Noise(aquifer),
++                    None => return,
++                },
++                None => ChunkAquifer::Disabled(DisabledAquifer::new(
++                    self.picker,
++                    self.data.registry.default_state("minecraft:air").unwrap(),
++                )),
++            };
++            density.resize(height as usize, 0.);
++            if self
++                .router
++                .get(RouterField::FinalDensity)
++                .sample_volume(context, &mut density[..height as usize], volume)
++                .is_err()
++            {
+                 return;
+             }
+-        }
++            for y in (0..height).rev() {
++                let state = aquifer
++                    .compute_substance(context, [x, min + y, z], f64::from(density[y as usize]))
++                    .ok()
++                    .flatten()
++                    .unwrap_or(self.settings.default_block);
++                if visit(min + y, state) {
++                    return;
++                }
++            }
++        });
+     }
+ }
+ /// Biome and height queries for structure generation on one worker.
+@@ -2012,8 +2016,55 @@ where
+     }
+ }
+ 
++thread_local! {
++    static NOISE_COLUMN_SCRATCH: RefCell<(SamplerContext, Vec<f32>)> =
++        RefCell::new((SamplerContext::cached(), Vec::new()));
++}
++
++enum ChunkAquifer<P, F, B> {
++    Noise(NoiseBasedAquifer<P, F, B>),
++    Disabled(DisabledAquifer<P>),
++}
++impl<P: super::aquifer::FluidPicker, F: PositionalRandom, B: super::aquifer::AquiferBlockStates>
++    TerrainAquifer for ChunkAquifer<P, F, B>
++{
++    #[inline]
++    fn compute_substance(
++        &mut self,
++        context: &mut SamplerContext,
++        position: [i32; 3],
++        density: f64,
++    ) -> Result<Option<BlockStateId>, super::aquifer::AquiferError> {
++        match self {
++            Self::Noise(a) => a.compute_substance(context, position, density),
++            Self::Disabled(a) => TerrainAquifer::compute_substance(a, context, position, density),
++        }
++    }
++    #[inline]
++    fn should_schedule_fluid_update(&self) -> bool {
++        match self {
++            Self::Noise(a) => a.should_schedule_fluid_update(),
++            Self::Disabled(a) => a.should_schedule_fluid_update(),
++        }
++    }
++    #[inline]
++    fn note_skipped(&mut self) {
++        match self {
++            Self::Noise(a) => a.note_skipped(),
++            Self::Disabled(a) => a.note_skipped(),
++        }
++    }
++    #[inline]
++    fn air_above_y(&self) -> Option<i32> {
++        match self {
++            Self::Noise(a) => a.air_above_y(),
++            Self::Disabled(a) => a.air_above_y(),
++        }
++    }
++}
++
+ enum Biomes<'a, 'b> {
+-    Region(&'a BiomeRegion<BiomeId>),
++    Region(&'a BiomeRegion<BiomeId, Arc<BiomeChunk<BiomeId>>>),
+     Resolver(
+         &'a mut super::biome_source::BiomeSourceResolver<'b>,
+         &'a mut SamplerContext,
+@@ -2090,22 +2141,41 @@ struct UniformSurfaceBiomes {
+     last: ([i32; 3], SurfaceCell),
+ }
+ impl UniformSurfaceBiomes {
+-    fn new(pos: ChunkPos, min_y: i32, height: i32) -> Self {
+-        let height = (height >> 2) + 1;
++    fn empty() -> Self {
+         Self {
+-            origin: [
+-                pos.x.wrapping_shl(4).wrapping_sub(2) >> 2,
+-                min_y.wrapping_sub(2) >> 2,
+-                pos.z.wrapping_shl(4).wrapping_sub(2) >> 2,
+-            ],
+-            height,
+-            cells: vec![SurfaceCell::Unknown; 25 * height as usize],
++            origin: [0; 3],
++            height: 0,
++            cells: Vec::new(),
+             mixed: Vec::new(),
+             last: ([0; 3], SurfaceCell::Unknown),
+         }
+     }
++    #[cfg_attr(not(test), allow(dead_code))]
++    fn new(pos: ChunkPos, min_y: i32, height: i32) -> Self {
++        let mut this = Self::empty();
++        this.reset(pos, min_y, height);
++        this
++    }
++    fn reset(&mut self, pos: ChunkPos, min_y: i32, height: i32) {
++        let height = (height >> 2) + 1;
++        self.origin = [
++            pos.x.wrapping_shl(4).wrapping_sub(2) >> 2,
++            min_y.wrapping_sub(2) >> 2,
++            pos.z.wrapping_shl(4).wrapping_sub(2) >> 2,
++        ];
++        self.height = height;
++        let needed = 25 * height as usize;
++        self.cells.clear();
++        self.cells.resize(needed, SurfaceCell::Unknown);
++        self.mixed.clear();
++        self.last = ([0; 3], SurfaceCell::Unknown);
++    }
+     #[inline]
+-    fn get(&mut self, region: &BiomeRegion<BiomeId>, p: BlockPos) -> Option<BiomeId> {
++    fn get<C: AsRef<BiomeChunk<BiomeId>>>(
++        &mut self,
++        region: &BiomeRegion<BiomeId, C>,
++        p: BlockPos,
++    ) -> Option<BiomeId> {
+         let base = [p.x, p.y, p.z].map(|v| v.wrapping_sub(2) >> 2);
+         let cell = if self.last.0 == base && self.last.1 != SurfaceCell::Unknown {
+             self.last.1
+@@ -2123,7 +2193,11 @@ impl UniformSurfaceBiomes {
+             SurfaceCell::Unknown | SurfaceCell::Lookup => None,
+         }
+     }
+-    fn cell(&mut self, region: &BiomeRegion<BiomeId>, base: [i32; 3]) -> SurfaceCell {
++    fn cell<C: AsRef<BiomeChunk<BiomeId>>>(
++        &mut self,
++        region: &BiomeRegion<BiomeId, C>,
++        base: [i32; 3],
++    ) -> SurfaceCell {
+         let d: [i32; 3] = std::array::from_fn(|i| base[i].wrapping_sub(self.origin[i]));
+         if !(0..5).contains(&d[0]) || !(0..self.height).contains(&d[1]) || !(0..5).contains(&d[2]) {
+             return SurfaceCell::Lookup;
+@@ -2166,7 +2240,7 @@ struct SurfaceQueries<'a, 'b, R: RandomSource> {
+     temperatures: &'a mut [BiomeTemperature],
+     biome: Biomes<'a, 'b>,
+     possible: Option<BTreeSet<String>>,
+-    uniform_biomes: Option<UniformSurfaceBiomes>,
++    uniform_biomes: Option<&'a mut UniformSurfaceBiomes>,
+ }
+ impl<R: RandomSource> SurfaceQueries<'_, '_, R> {
+     fn temperature(&mut self, name: &str) -> Result<&mut BiomeTemperature, MaterialRuleError> {
+@@ -2283,6 +2357,8 @@ pub(super) struct WorkerState {
+     pub(super) temperatures: Vec<BiomeTemperature>,
+     terrain_context: SamplerContext,
+     biome_context: SamplerContext,
++    biome_volume: Option<ClimateVolume>,
++    surface_biomes: UniformSurfaceBiomes,
+     carver_context: SamplerContext,
+     /// Seed/dimension-bound lookups avoid the shared mutex for overlapping
+     /// carver neighborhoods. Bounded independently of the shared cache.
+@@ -3459,6 +3535,8 @@ impl OverworldGenerator {
+                     .collect(),
+                 terrain_context: SamplerContext::cached(),
+                 biome_context: SamplerContext::cached(),
++                biome_volume: None,
++                surface_biomes: UniformSurfaceBiomes::empty(),
+                 carver_context: SamplerContext::default(),
+                 carver_biomes: HashMap::new(),
+                 structure_biomes: HashMap::new(),

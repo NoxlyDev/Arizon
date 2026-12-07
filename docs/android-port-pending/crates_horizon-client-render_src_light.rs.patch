@@ -1,0 +1,402 @@
+diff --git a/crates/horizon-client-render/src/light.rs b/crates/horizon-client-render/src/light.rs
+index b6d47b052f..53a49a5660 100644
+--- a/crates/horizon-client-render/src/light.rs
++++ b/crates/horizon-client-render/src/light.rs
+@@ -343,12 +343,12 @@ fn light_chunk_with_scratch(
+     let h = ((top_section + 1) * 16).min(sections * 16);
+     let total = W * W * h;
+ 
++    scratch.states.clear();
+     scratch.states.resize(total, 0);
+-    scratch.states.fill(0);
++    scratch.sky.clear();
+     scratch.sky.resize(total, 0);
+-    scratch.sky.fill(0);
++    scratch.block.clear();
+     scratch.block.resize(total, 0);
+-    scratch.block.fill(0);
+     scratch.clear_queues();
+ 
+     let states = &mut scratch.states[..total];
+@@ -367,8 +367,31 @@ fn light_chunk_with_scratch(
+                 if section.is_uniform(0) {
+                     continue;
+                 }
+-                section.unpack(ids);
+                 let y_base = si * 16;
++                if section.blocks.bits() == 0 {
++                    let id = section.get(0);
++                    if id == 0 {
++                        continue;
++                    }
++                    let info = tables.info[id as usize];
++                    let packed = info as u16;
++                    let emission = (info >> 16) as u8;
++                    for ly in 0..16 {
++                        let y_offset = (y_base + ly) * (W * W);
++                        for lz in 0..16 {
++                            let p_row = y_offset + (z_base + lz) * W + x_base;
++                            states[p_row..p_row + 16].fill(packed);
++                            if emission > 0 {
++                                block[p_row..p_row + 16].fill(emission);
++                                for lx in 0..16 {
++                                    queue.push((p_row + lx) as u32);
++                                }
++                            }
++                        }
++                    }
++                    continue;
++                }
++                section.unpack(ids);
+                 for ly in 0..16 {
+                     let y = y_base + ly;
+                     let y_offset = y * (W * W);
+@@ -546,7 +569,7 @@ fn pack_lighting(
+             if si * 16 >= h {
+                 return Light::Uniform(open);
+             }
+-            let mut data = Box::new([open; 4096]);
++            let mut data = [open; 4096];
+             for ly in 0..16 {
+                 let y = si * 16 + ly;
+                 if y >= h {
+@@ -562,10 +585,11 @@ fn pack_lighting(
+                     }
+                 }
+             }
+-            if data.iter().all(|&v| v == data[0]) {
+-                Light::Uniform(data[0])
++            let first = data[0];
++            if data.iter().all(|&v| v == first) {
++                Light::Uniform(first)
+             } else {
+-                Light::Full(data)
++                Light::Full(Box::new(data))
+             }
+         })
+         .collect()
+@@ -632,23 +656,39 @@ pub fn light_from_layers<L: AsRef<[u8]>>(
+     let sections = chunk.sections.len();
+     for (si, (sky, block)) in layers.iter().enumerate().take(sections).rev() {
+         let sky = sky.as_ref().filter(|_| sky_light);
+-        let section = Arc::make_mut(&mut chunk.sections[si]);
+         if sky.is_none() && block.is_none() && above.iter().all(|&v| v == above[0]) {
+-            section.light = Light::Uniform(above[0] << 4);
+-            section.compact();
++            let uniform = above[0] << 4;
++            if !matches!(chunk.sections[si].light, Light::Uniform(v) if v == uniform) {
++                Arc::make_mut(&mut chunk.sections[si]).light = Light::Uniform(uniform);
++            }
+             continue;
+         }
+-        let mut data = Box::new([0u8; 4096]);
++        let mut data = [0u8; 4096];
++        let sky_slice = sky.map(AsRef::as_ref);
++        let block_slice = block.as_ref().map(AsRef::as_ref);
++        let mut first = 0u8;
++        let mut uniform = true;
+         for (i, packed) in data.iter_mut().enumerate() {
+-            let s = sky.map_or(above[i & 255], |a| nibble(a.as_ref(), i));
+-            let b = block.as_ref().map_or(0, |a| nibble(a.as_ref(), i));
+-            *packed = s << 4 | b;
++            let s = sky_slice.map_or(above[i & 255], |a| nibble(a, i));
++            let b = block_slice.map_or(0, |a| nibble(a, i));
++            let v = s << 4 | b;
++            *packed = v;
++            if i == 0 {
++                first = v;
++            } else if v != first {
++                uniform = false;
++            }
+         }
+         for (i, a) in above.iter_mut().enumerate() {
+             *a = data[i] >> 4;
+         }
+-        section.light = Light::Full(data);
+-        section.compact();
++        if uniform {
++            if !matches!(chunk.sections[si].light, Light::Uniform(v) if v == first) {
++                Arc::make_mut(&mut chunk.sections[si]).light = Light::Uniform(first);
++            }
++        } else {
++            Arc::make_mut(&mut chunk.sections[si]).light = Light::Full(Box::new(data));
++        }
+     }
+     crate::chunk::share_uniform(&mut chunk.sections);
+     chunk.lit = true;
+@@ -671,19 +711,36 @@ pub fn update_light_layers<L: AsRef<[u8]>>(
+             continue;
+         }
+         let old = &chunk.sections[si].light;
+-        let mut data = Box::new([0u8; 4096]);
++        let sky_slice = sky.map(AsRef::as_ref);
++        let block_slice = block.as_ref().map(AsRef::as_ref);
++        let mut data = [0u8; 4096];
++        let mut any_changed = false;
++        let mut first = 0u8;
++        let mut uniform = true;
+         for (i, packed) in data.iter_mut().enumerate() {
+             let was = old.get(i);
+-            let s = sky.map_or(was >> 4, |a| nibble(a.as_ref(), i));
+-            let b = block.as_ref().map_or(was & 15, |a| nibble(a.as_ref(), i));
+-            *packed = s << 4 | b;
++            let s = sky_slice.map_or(was >> 4, |a| nibble(a, i));
++            let b = block_slice.map_or(was & 15, |a| nibble(a, i));
++            let v = s << 4 | b;
++            *packed = v;
++            if v != was {
++                any_changed = true;
++            }
++            if i == 0 {
++                first = v;
++            } else if v != first {
++                uniform = false;
++            }
+         }
+-        if (0..4096).all(|i| old.get(i) == data[i]) {
++        if !any_changed {
+             continue;
+         }
+         let section = Arc::make_mut(&mut chunk.sections[si]);
+-        section.light = Light::Full(data);
+-        section.compact();
++        section.light = if uniform {
++            Light::Uniform(first)
++        } else {
++            Light::Full(Box::new(data))
++        };
+         changed.push(si);
+     }
+     changed
+@@ -823,11 +880,16 @@ impl<'w> Region<'w> {
+             if (0..4096).all(|i| slot.section.light(i) == light[i]) {
+                 continue;
+             }
++            let first = light[0];
++            let next_light = if light.iter().all(|&v| v == first) {
++                Light::Uniform(first)
++            } else {
++                Light::Full(light)
++            };
+             // Drop the clone first so the world's section isn't copied.
+             drop(slot.section);
+             let (cx, s, cz) = slot.key;
+-            self.world
+-                .set_section_light(cx, s as usize, cz, Light::Full(light));
++            self.world.set_section_light(cx, s as usize, cz, next_light);
+         }
+     }
+ }
+@@ -1004,6 +1066,45 @@ pub fn beside_unlit(changed: &LightChanges, unlit: impl Fn(i32, i32) -> bool) ->
+     });
+     columns
+ }
++#[derive(Default)]
++struct RelightScratch {
++    seeds: Vec<Pos>,
++    decrease: VecDeque<(Pos, u8)>,
++    cleared: Vec<Pos>,
++    increase: VecDeque<Pos>,
++    columns: FxHashMap<(i32, i32), i32>,
++}
++
++impl RelightScratch {
++    fn trim(&mut self) {
++        const MAX_CAP: usize = 16_384;
++        self.seeds.clear();
++        if self.seeds.capacity() > MAX_CAP {
++            self.seeds.shrink_to(MAX_CAP);
++        }
++        self.decrease.clear();
++        if self.decrease.capacity() > MAX_CAP {
++            self.decrease.shrink_to(MAX_CAP);
++        }
++        self.cleared.clear();
++        if self.cleared.capacity() > MAX_CAP {
++            self.cleared.shrink_to(MAX_CAP);
++        }
++        self.increase.clear();
++        if self.increase.capacity() > MAX_CAP {
++            self.increase.shrink_to(MAX_CAP);
++        }
++        self.columns.clear();
++        if self.columns.capacity() > 4096 {
++            self.columns.shrink_to(4096);
++        }
++    }
++}
++
++thread_local! {
++    static RELIGHT_SCRATCH: RefCell<RelightScratch> = RefCell::new(RelightScratch::default());
++}
++
+ fn relight_region(
+     world: &mut Region,
+     tables: &LightTables,
+@@ -1011,52 +1112,77 @@ fn relight_region(
+     positions: &[Pos],
+     force: bool,
+     changed: &mut LightChanges,
++) {
++    RELIGHT_SCRATCH.with(|cell| {
++        if let Ok(mut scratch) = cell.try_borrow_mut() {
++            relight_region_with_scratch(world, tables, sky_light, positions, force, changed, &mut scratch);
++            scratch.trim();
++        } else {
++            let mut scratch = RelightScratch::default();
++            relight_region_with_scratch(world, tables, sky_light, positions, force, changed, &mut scratch);
++        }
++    });
++}
++
++fn relight_region_with_scratch(
++    world: &mut Region,
++    tables: &LightTables,
++    sky_light: bool,
++    positions: &[Pos],
++    force: bool,
++    changed: &mut LightChanges,
++    scratch: &mut RelightScratch,
+ ) {
+     crate::spans::time("lt_block", || {
+-        relight_layer(world, tables, false, positions.to_vec(), force, changed)
++        relight_layer(world, tables, false, positions, force, changed, scratch)
+     });
+     if sky_light {
+         let (min_y, max_y) = (world.layout.min_y(), world.layout.max_y());
+-        let mut seeds = positions.to_vec();
+-        let mut columns: FxHashMap<(i32, i32), i32> = FxHashMap::default();
++        scratch.seeds.clear();
++        scratch.seeds.extend_from_slice(positions);
++        scratch.columns.clear();
+         crate::spans::time("lt_columns", || {
+             for &(x, _, z) in positions {
+-                if columns.contains_key(&(x, z)) {
++                if scratch.columns.contains_key(&(x, z)) {
+                     continue;
+                 }
+                 let source = lowest_sky_source(world, tables, x, z);
+-                columns.insert((x, z), source);
++                scratch.columns.insert((x, z), source);
+                 // Cells whose source status changed: non-15 at or above the new
+                 // lowest source, and old 15s (sources) below it.
+                 for y in source..max_y {
+                     if level(world, true, (x, y, z)).is_some_and(|l| l != 15) {
+-                        seeds.push((x, y, z));
++                        scratch.seeds.push((x, y, z));
+                     }
+                 }
+                 let mut y = source - 1;
+                 while y >= min_y && level(world, true, (x, y, z)) == Some(15) {
+-                    seeds.push((x, y, z));
++                    scratch.seeds.push((x, y, z));
+                     y -= 1;
+                 }
+             }
+         });
++        let seeds = std::mem::take(&mut scratch.seeds);
+         crate::spans::time("lt_sky", || {
+-            relight_layer(world, tables, true, seeds, force, changed)
++            relight_layer(world, tables, true, &seeds, force, changed, scratch)
+         });
++        scratch.seeds = seeds;
+     }
+ }
++
+ fn relight_layer(
+     world: &mut Region,
+     tables: &LightTables,
+     sky: bool,
+-    seeds: Vec<Pos>,
++    seeds: &[Pos],
+     force: bool,
+     changed: &mut LightChanges,
++    scratch: &mut RelightScratch,
+ ) {
+-    let mut decrease: VecDeque<(Pos, u8)> = VecDeque::new();
+-    let mut cleared: Vec<Pos> = Vec::new();
+-    let mut increase: VecDeque<Pos> = VecDeque::new();
+-    for p in seeds {
++    scratch.decrease.clear();
++    scratch.cleared.clear();
++    scratch.increase.clear();
++    for &p in seeds {
+         let Some(old) = level(world, sky, p) else {
+             continue;
+         };
+@@ -1073,8 +1199,8 @@ fn relight_layer(
+                     set_level(world, sky, p, emission);
+                     changed.push(p);
+                 }
+-                decrease.push_back((p, 0));
+-                increase.push_back(p);
++                scratch.decrease.push_back((p, 0));
++                scratch.increase.push_back(p);
+                 continue;
+             }
+         }
+@@ -1082,10 +1208,10 @@ fn relight_layer(
+             set_level(world, sky, p, 0);
+             changed.push(p);
+         }
+-        cleared.push(p);
+-        decrease.push_back((p, if force { 15 } else { old }));
++        scratch.cleared.push(p);
++        scratch.decrease.push_back((p, if force { 15 } else { old }));
+     }
+-    while let Some((p, from)) = decrease.pop_front() {
++    while let Some((p, from)) = scratch.decrease.pop_front() {
+         for (ox, oy, oz) in OFFSETS {
+             let q = (p.0 + ox, p.1 + oy, p.2 + oz);
+             let Some(l) = level(world, sky, q) else {
+@@ -1099,19 +1225,20 @@ fn relight_layer(
+             if l < from || (sky && oy == -1 && l == 15 && from == 15) {
+                 set_level(world, sky, q, 0);
+                 changed.push(q);
+-                cleared.push(q);
+-                decrease.push_back((q, l));
++                scratch.cleared.push(q);
++                scratch.decrease.push_back((q, l));
+             } else {
+-                increase.push_back(q);
++                scratch.increase.push_back(q);
+             }
+         }
+     }
+-    // Sources inside the cleared area light up again.
+-    let mut sources: FxHashMap<(i32, i32), i32> = FxHashMap::default();
++    // Sources inside the cleared area light up again (reusing `scratch.columns`
++    // already computed in `lt_columns` for sky light).
+     crate::spans::time("lt_sources", || {
+-        for p in cleared {
++        for &p in &scratch.cleared {
+             let seed = if sky {
+-                let lowest = *sources
++                let lowest = *scratch
++                    .columns
+                     .entry((p.0, p.2))
+                     .or_insert_with(|| lowest_sky_source(world, tables, p.0, p.2));
+                 if p.1 >= lowest { 15 } else { 0 }
+@@ -1123,11 +1250,11 @@ fn relight_layer(
+             if seed > level(world, sky, p).unwrap_or(15) {
+                 set_level(world, sky, p, seed);
+                 changed.push(p);
+-                increase.push_back(p);
++                scratch.increase.push_back(p);
+             }
+         }
+     });
+-    while let Some(p) = increase.pop_front() {
++    while let Some(p) = scratch.increase.pop_front() {
+         let Some((from, packed)) = world.cell(p.0, p.1, p.2) else {
+             continue;
+         };
+@@ -1145,7 +1272,7 @@ fn relight_layer(
+             if next > ql && !tables.blocked(from as usize, to as usize, d) {
+                 set_level(world, sky, q, next);
+                 changed.push(q);
+-                increase.push_back(q);
++                scratch.increase.push_back(q);
+             }
+         }
+     }

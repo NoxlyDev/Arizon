@@ -741,10 +741,18 @@ impl StateModels {
         seed: i64,
     ) -> Result<Vec<(&Variant, &BakedModel)>> {
         let mut models = Vec::new();
-        self.each_seeded(state, seed, |(variant, model)| {
-            models.push((variant, model))
-        })?;
+        self.collect_seeded_into(state, seed, &mut models)?;
         Ok(models)
+    }
+    /// Collects the seeded variants and baked models for `state` into a reusable `out` buffer.
+    pub fn collect_seeded_into<'a>(
+        &'a self,
+        state: BlockStateId,
+        seed: i64,
+        out: &mut Vec<(&'a Variant, &'a BakedModel)>,
+    ) -> Result<()> {
+        out.clear();
+        self.each_seeded(state, seed, |(variant, model)| out.push((variant, model)))
     }
     /// The models a block draws at `position`, into `out` (cleared first):
     /// `collect` for the mesher, which reuses one list for every block.

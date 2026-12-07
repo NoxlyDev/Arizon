@@ -1,0 +1,12 @@
+diff --git a/crates/horizon-client-render/src/gfx/pack_weather.rs b/crates/horizon-client-render/src/gfx/pack_weather.rs
+index f6bef02196..5ef00352ca 100644
+--- a/crates/horizon-client-render/src/gfx/pack_weather.rs
++++ b/crates/horizon-client-render/src/gfx/pack_weather.rs
+@@ -44,6 +44,7 @@ pub fn inputs() -> horizon_shaders::GbuffersInputs {
+             op: ">",
+             reference: 0.1,
+         }),
++        ..Default::default()
+     }
+ }
+ 

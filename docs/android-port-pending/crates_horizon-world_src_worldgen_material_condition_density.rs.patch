@@ -1,0 +1,53 @@
+diff --git a/crates/horizon-world/src/worldgen/material_condition/density.rs b/crates/horizon-world/src/worldgen/material_condition/density.rs
+index f48a41354d..9b93643433 100644
+--- a/crates/horizon-world/src/worldgen/material_condition/density.rs
++++ b/crates/horizon-world/src/worldgen/material_condition/density.rs
+@@ -44,20 +44,35 @@ impl<S: MaterialSurfaceQueries> MaterialDensitySources<S> {
+         self.plane = plane;
+         // The plane is sampled lazily at the new x/z.
+         self.buffer = None;
+-        let mut sampled = vec![false; self.buffers.len()];
+-        let mut pending = Vec::new();
+-        for bound in &self.densities {
+-            let Some(buffer) = bound.buffer else { continue };
+-            if sampled.get(buffer).copied().unwrap_or(true) {
+-                continue;
+-            }
+-            sampled[buffer] = true;
+-            pending.push((bound.sampler.clone(), buffer));
++        let buf_count = self.buffers.len();
++        if buf_count == 0 {
++            return Ok(());
+         }
+-        for (sampler, buffer) in pending {
+-            let out = &mut self.buffers[buffer];
+-            out.resize(volume.size(), 0.0);
+-            sampler.sample_volume(&mut self.context, out, volume)?;
++        if buf_count <= 64 {
++            let mut sampled_mask = 0u64;
++            for bound in &self.densities {
++                let Some(buffer) = bound.buffer else { continue };
++                let bit = 1u64 << buffer;
++                if sampled_mask & bit != 0 {
++                    continue;
++                }
++                sampled_mask |= bit;
++                let out = &mut self.buffers[buffer];
++                out.resize(volume.size(), 0.0);
++                bound.sampler.sample_volume(&mut self.context, out, volume)?;
++            }
++        } else {
++            let mut sampled = vec![false; buf_count];
++            for bound in &self.densities {
++                let Some(buffer) = bound.buffer else { continue };
++                if sampled.get(buffer).copied().unwrap_or(true) {
++                    continue;
++                }
++                sampled[buffer] = true;
++                let out = &mut self.buffers[buffer];
++                out.resize(volume.size(), 0.0);
++                bound.sampler.sample_volume(&mut self.context, out, volume)?;
++            }
+         }
+         Ok(())
+     }

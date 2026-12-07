@@ -1,0 +1,19 @@
+diff --git a/crates/horizon-client/src/landing.rs b/crates/horizon-client/src/landing.rs
+index a294f83aa4..fa4540fccf 100644
+--- a/crates/horizon-client/src/landing.rs
++++ b/crates/horizon-client/src/landing.rs
+@@ -631,3 +631,14 @@ mod tests {
+         );
+     }
+ }
++
++#[inline(never)]
++pub fn native_living_fall(
++    entity: u32,
++    kind: &str,
++    distance: &mut f64,
++    multiplier: &mut f32,
++    cancel: &mut bool,
++) {
++    crate::native_client_hooks::living_fall(entity, kind, distance, multiplier, cancel);
++}

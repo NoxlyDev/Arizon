@@ -1,0 +1,43 @@
+diff --git a/crates/horizon-client/Cargo.toml b/crates/horizon-client/Cargo.toml
+index 22d7516373..45476ca1d8 100644
+--- a/crates/horizon-client/Cargo.toml
++++ b/crates/horizon-client/Cargo.toml
+@@ -36,6 +36,7 @@ horizon-narrator = { path = "../horizon-narrator" }
+ # Horizon mods: sandboxed WebAssembly components, off unless installed and turned on (docs/mods.md).
+ # Their runtime is the `mods` feature.
+ horizon-mods = { path = "../horizon-mods", default-features = false, features = ["index"] }
++horizon-port-pack = { path = "../horizon-port-pack" }
+ wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "vulkan", "metal", "wgsl", "naga-ir"] }
+ winit = "0.30.13"
+ pollster = "0.4"
+@@ -67,6 +68,7 @@ gilrs = { version = "0.11", optional = true }
+ horizon-dualsense = { path = "../horizon-dualsense", optional = true }
+ # HTTPS to the Minecraft services (online-mode session join).
+ ureq = { version = "2", default-features = false, features = ["tls"] }
++url = "2"
+ unicode-bidi = "0.3.18"
+ # `LevelStorageAccess.estimateDiskSpace`: usable disk space, without unsafe code on Windows.
+ fs4 = { version = "1.1.0", default-features = false, features = ["sync"] }
+@@ -75,6 +77,12 @@ fs4 = { version = "1.1.0", default-features = false, features = ["sync"] }
+ # The server thread's CPU time per tick (`HORIZON_SPIKES`, spans.rs).
+ rustix = { version = "1", default-features = false, features = ["std", "time", "process", "fs"] }
+ 
++[target.'cfg(not(target_os = "android"))'.dependencies]
++arboard = { version = "3.6.1", default-features = false, features = ["wayland-data-control"] }
++
++[target.'cfg(target_os = "android")'.dependencies]
++rustix = { version = "1", default-features = false, features = ["std", "fs"] }
++
+ [target.'cfg(windows)'.dependencies]
+ # Use the registered URI handler without routing links through Explorer/cmd.
+ open = { version = "5.4.5", features = ["shellexecute-on-windows"] }
+@@ -106,6 +114,9 @@ default = ["audio", "controllers"]
+ audio = ["horizon-client-render/audio"]
+ # Controllers: gilrs, and the DualSense's own output. Without it only `horizon-ctl pad`'s virtual pad.
+ controllers = ["dep:gilrs", "dep:horizon-dualsense", "horizon-client-input/controllers"]
++# Runs code mods (wasmtime and cranelift: a quarter of a clean build). On in every release build
++# (release.yml); the tests and probes don't need it. Content mods load without it.
++mods = ["horizon-mods/runtime"]
+ # Records the call sites of mob random draws (`mob_ai_probe` traces).
+ rng-trace = ["horizon-core/rng-trace"]
+ # Compatibility with earlier experiment commands: main already uses mimalloc.

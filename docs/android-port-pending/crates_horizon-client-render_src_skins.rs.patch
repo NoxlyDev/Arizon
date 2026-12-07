@@ -1,0 +1,246 @@
+diff --git a/crates/horizon-client-render/src/skins.rs b/crates/horizon-client-render/src/skins.rs
+index 209ee8c181..6207079eb6 100644
+--- a/crates/horizon-client-render/src/skins.rs
++++ b/crates/horizon-client-render/src/skins.rs
+@@ -3,6 +3,9 @@
+ //! `SkinManager` lookup (which texture a player shows, and when the default
+ //! one) and `SkinTextureDownloader.processLegacySkin`.
+ 
++pub mod appearance;
++pub use horizon_core::player_texture::{process_cape, process_legacy_skin};
++
+ /// `Property.hasSignature` and the services key check, as authlib's
+ /// `SignatureState`.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -568,13 +571,17 @@ fn resample_64(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+     Some(out)
+ }
+ 
+-/// `MinecraftProfileTexture.getHash`: the base name of the URL's path.
+-pub fn texture_hash(url: &str) -> Option<String> {
++fn texture_hash_str(url: &str) -> Option<&str> {
+     let rest = url.split_once("://")?.1;
+     let path = &rest[rest.find('/').unwrap_or(rest.len())..];
+     let path = &path[..path.find(['?', '#']).unwrap_or(path.len())];
+     let name = &path[path.rfind(['/', '\\']).map_or(0, |i| i + 1)..];
+-    Some(name[..name.rfind('.').unwrap_or(name.len())].to_owned())
++    Some(&name[..name.rfind('.').unwrap_or(name.len())])
++}
++
++/// `MinecraftProfileTexture.getHash`: the base name of the URL's path.
++pub fn texture_hash(url: &str) -> Option<String> {
++    texture_hash_str(url).map(str::to_owned)
+ }
+ 
+ /// `SkinManager.TextureCache.registerTexture`: the texture id of a skin,
+@@ -587,11 +594,26 @@ pub fn cape_location(hash: &str) -> String {
+     location("capes/", hash)
+ }
+ fn location(prefix: &str, hash: &str) -> String {
+-    let units: Vec<u8> = hash.encode_utf16().flat_map(u16::to_le_bytes).collect();
+-    let digest = sha1(&units);
+-    let mut out = String::from(prefix);
++    const HEX: &[u8; 16] = b"0123456789abcdef";
++    let digest = if hash.len() <= 128 {
++        let mut buf = [0u8; 256];
++        let mut n = 0usize;
++        for u in hash.encode_utf16() {
++            let [lo, hi] = u.to_le_bytes();
++            buf[n] = lo;
++            buf[n + 1] = hi;
++            n += 2;
++        }
++        sha1(&buf[..n])
++    } else {
++        let units: Vec<u8> = hash.encode_utf16().flat_map(u16::to_le_bytes).collect();
++        sha1(&units)
++    };
++    let mut out = String::with_capacity(prefix.len() + 40);
++    out.push_str(prefix);
+     for b in digest {
+-        out.push_str(&format!("{b:02x}"));
++        out.push(HEX[(b >> 4) as usize] as char);
++        out.push(HEX[(b & 0xf) as usize] as char);
+     }
+     out
+ }
+@@ -606,26 +628,6 @@ pub fn cape(textures: &Textures) -> Option<String> {
+         .map(|hash| cape_location(&hash))
+ }
+ 
+-/// A cape in a 64x64 skin slot: the 64x32 picture (or the older 22x17,
+-/// which has the same layout) in its top half. Vanilla draws a cape of any
+-/// size; a larger one is scaled down to 64x32 here.
+-pub fn process_cape(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+-    let (w, h) = (width as usize, height as usize);
+-    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
+-        return None;
+-    }
+-    let mut img = vec![0u8; 64 * 64 * 4];
+-    let (fit_w, fit_h) = if w <= 64 && h <= 32 { (w, h) } else { (64, 32) };
+-    for y in 0..fit_h {
+-        for x in 0..fit_w {
+-            let (sx, sy) = (x * w / fit_w, y * h / fit_h);
+-            let (s, d) = ((sy * w + sx) * 4, (y * 64 + x) * 4);
+-            img[d..d + 4].copy_from_slice(&rgba[s..s + 4]);
+-        }
+-    }
+-    Some(img)
+-}
+-
+ /// The cape the launcher gives an offline name (`HORIZON_OFFLINE_CAPE`, a
+ /// PNG's path; launcher/src/skins.rs), read once as `process_cape` lays it out.
+ pub fn offline_cape() -> Option<&'static [u8]> {
+@@ -726,74 +728,13 @@ pub fn lookup(
+     skin
+ }
+ 
+-/// `SkinTextureDownloader.processLegacySkin` on RGBA pixels: 64x32 skins
+-/// get the 64x64 layout, and the opaque parts lose their alpha. `None` for
+-/// any other size (the download fails).
+-pub fn process_legacy_skin(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+-    if width != 64 || height != 32 && height != 64 {
+-        return None;
+-    }
+-    let legacy = height == 32;
+-    let mut img = vec![0u8; 64 * 64 * 4];
+-    let n = rgba.len().min(img.len());
+-    img[..n].copy_from_slice(&rgba[..n]);
+-    let at = |x: i32, y: i32| ((y * 64 + x) * 4) as usize;
+-    if legacy {
+-        let rects = [
+-            (4, 16, 16, 32, 4, 4),
+-            (8, 16, 16, 32, 4, 4),
+-            (0, 20, 24, 32, 4, 12),
+-            (4, 20, 16, 32, 4, 12),
+-            (8, 20, 8, 32, 4, 12),
+-            (12, 20, 16, 32, 4, 12),
+-            (44, 16, -8, 32, 4, 4),
+-            (48, 16, -8, 32, 4, 4),
+-            (40, 20, 0, 32, 4, 12),
+-            (44, 20, -8, 32, 4, 12),
+-            (48, 20, -16, 32, 4, 12),
+-            (52, 20, -8, 32, 4, 12),
+-        ];
+-        for (sx, sy, ox, oy, w, h) in rects {
+-            for y in 0..h {
+-                for x in 0..w {
+-                    let (s, d) = (at(sx + x, sy + y), at(sx + ox + w - 1 - x, sy + oy + y));
+-                    let p: [u8; 4] = img[s..s + 4].try_into().unwrap();
+-                    img[d..d + 4].copy_from_slice(&p);
+-                }
+-            }
+-        }
+-    }
+-    let no_alpha = |img: &mut Vec<u8>, x0: i32, y0: i32, x1: i32, y1: i32| {
+-        for x in x0..x1 {
+-            for y in y0..y1 {
+-                img[at(x, y) + 3] = 255;
+-            }
+-        }
+-    };
+-    no_alpha(&mut img, 0, 0, 32, 16);
+-    if legacy {
+-        // doNotchTransparencyHack: a fully opaque hat layer is cleared.
+-        let opaque = (32..64).all(|x| (0..32).all(|y| img[at(x, y) + 3] >= 128));
+-        if opaque {
+-            for x in 32..64 {
+-                for y in 0..32 {
+-                    img[at(x, y) + 3] = 0;
+-                }
+-            }
+-        }
+-    }
+-    no_alpha(&mut img, 0, 16, 64, 32);
+-    no_alpha(&mut img, 16, 48, 48, 64);
+-    Some(img)
+-}
+-
+ /// `SkinTextureDownloader`: fetches textures on background threads, from
+ /// the local cache (`<root>/<2 hex>/<sha1>`) or over HTTP, keeping each one
+ /// by kind and hash as vanilla's `TextureCache`s do. A texture that can't
+ /// be fetched fails, and the player keeps their default skin.
+ pub struct Downloader {
+     root: std::path::PathBuf,
+-    states: std::collections::HashMap<(Kind, String), Download>,
++    states: [std::collections::HashMap<String, Download>; 3],
+     done: std::sync::mpsc::Receiver<((Kind, String), Option<Vec<u8>>)>,
+     send: std::sync::mpsc::Sender<((Kind, String), Option<Vec<u8>>)>,
+     ready: Vec<(String, Vec<u8>)>,
+@@ -882,16 +823,17 @@ impl Downloader {
+                 }
+                 None => Download::Failed,
+             };
+-            self.states.insert(key, state);
++            self.states[key.0 as usize].insert(key.1, state);
+         }
+-        let Some(hash) = texture_hash(url) else {
++        let Some(hash) = texture_hash_str(url) else {
+             return Download::Failed;
+         };
+-        let key = (kind, hash);
+-        if let Some(state) = self.states.get(&key) {
++        if let Some(state) = self.states[kind as usize].get(hash) {
+             return *state;
+         }
+-        self.states.insert(key.clone(), Download::Pending);
++        let hash = hash.to_owned();
++        self.states[kind as usize].insert(hash.clone(), Download::Pending);
++        let key = (kind, hash);
+         let digest: String = skin_location(&key.1)["skins/".len()..].to_owned();
+         let file = self
+             .root
+@@ -1003,6 +945,8 @@ pub struct SkinSlots {
+     capacity: usize,
+     /// Stored locations and their slot, the least recently drawn first.
+     slots: Vec<(String, usize)>,
++    /// Reusable scratch buffer for in-place LRU partitioning in `next_frame`.
++    scratch: Vec<(String, usize)>,
+     /// Drawn in the last frame, or stored since: kept from eviction.
+     kept: std::collections::HashSet<String>,
+ }
+@@ -1011,6 +955,7 @@ impl SkinSlots {
+         Self {
+             capacity,
+             slots: Vec::new(),
++            scratch: Vec::new(),
+             kept: Default::default(),
+         }
+     }
+@@ -1018,6 +963,7 @@ impl SkinSlots {
+     /// so no skin counts as stored and each uploads again.
+     pub fn forget(&mut self) {
+         self.slots.clear();
++        self.scratch.clear();
+         self.kept.clear();
+     }
+     /// Whether `location` is in a slot.
+@@ -1028,11 +974,23 @@ impl SkinSlots {
+     /// (`Downloader::take_drawn`) become the most recently drawn, and keep
+     /// their slots through this frame's `place`s.
+     pub fn next_frame(&mut self, drawn: std::collections::HashSet<String>) {
+-        let (recent, old): (Vec<_>, Vec<_>) = std::mem::take(&mut self.slots)
+-            .into_iter()
+-            .partition(|(l, _)| drawn.contains(l));
+-        self.slots = old;
+-        self.slots.extend(recent);
++        if !drawn.is_empty() && !self.slots.is_empty() {
++            self.scratch.clear();
++            let mut write = 0;
++            for read in 0..self.slots.len() {
++                if drawn.contains(&self.slots[read].0) {
++                    let item = std::mem::take(&mut self.slots[read]);
++                    self.scratch.push(item);
++                } else {
++                    if write != read {
++                        self.slots.swap(write, read);
++                    }
++                    write += 1;
++                }
++            }
++            self.slots.truncate(write);
++            self.slots.append(&mut self.scratch);
++        }
+         self.kept = drawn;
+     }
+     /// A slot for `location`: its own, a free one, else the least recently

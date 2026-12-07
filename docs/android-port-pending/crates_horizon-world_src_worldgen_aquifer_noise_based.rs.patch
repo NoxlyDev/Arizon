@@ -1,0 +1,214 @@
+diff --git a/crates/horizon-world/src/worldgen/aquifer/noise_based.rs b/crates/horizon-world/src/worldgen/aquifer/noise_based.rs
+index d2b83c3665..216cc2bfae 100644
+--- a/crates/horizon-world/src/worldgen/aquifer/noise_based.rs
++++ b/crates/horizon-world/src/worldgen/aquifer/noise_based.rs
+@@ -7,7 +7,11 @@ use horizon_core::{
+     position::{BlockPos, ChunkPos},
+     random::{PositionalRandom, RandomSource},
+ };
+-use std::collections::HashMap;
++use std::{cell::RefCell, collections::HashMap};
++
++thread_local! {
++    static SCRATCH_SURFACE: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
++}
+ 
+ const WAY_BELOW_MIN_Y: i32 = -32512;
+ const FLOWING_UPDATE_SIMILARITY: f64 = 1.0 - 44.0 / 25.0;
+@@ -40,7 +44,10 @@ pub trait AquiferBlockStates {
+ pub struct RegistryAquiferBlockStates<'a> {
+     registry: &'a BlockRegistry,
+     air: BlockStateId,
++    cave_air: Option<BlockStateId>,
++    void_air: Option<BlockStateId>,
+     lava: BlockStateId,
++    water: Option<BlockStateId>,
+ }
+ impl<'a> RegistryAquiferBlockStates<'a> {
+     pub fn new(registry: &'a BlockRegistry) -> Result<Self, AquiferError> {
+@@ -49,9 +56,12 @@ impl<'a> RegistryAquiferBlockStates<'a> {
+             air: registry
+                 .default_state("minecraft:air")
+                 .ok_or(AquiferError::MissingBlock)?,
++            cave_air: registry.default_state("minecraft:cave_air"),
++            void_air: registry.default_state("minecraft:void_air"),
+             lava: registry
+                 .default_state("minecraft:lava")
+                 .ok_or(AquiferError::MissingBlock)?,
++            water: registry.default_state("minecraft:water"),
+         })
+     }
+     fn name(&self, state: BlockStateId) -> Option<&str> {
+@@ -59,22 +69,39 @@ impl<'a> RegistryAquiferBlockStates<'a> {
+     }
+ }
+ impl AquiferBlockStates for RegistryAquiferBlockStates<'_> {
++    #[inline]
+     fn air(&self) -> BlockStateId {
+         self.air
+     }
++    #[inline]
+     fn lava(&self) -> BlockStateId {
+         self.lava
+     }
++    #[inline]
+     fn is_air(&self, state: BlockStateId) -> bool {
+-        matches!(
+-            self.name(state),
+-            Some("minecraft:air" | "minecraft:cave_air" | "minecraft:void_air")
+-        )
++        if state == self.air || Some(state) == self.cave_air || Some(state) == self.void_air {
++            return true;
++        }
++        false
+     }
++    #[inline]
+     fn is_lava(&self, state: BlockStateId) -> bool {
++        if state == self.lava {
++            return true;
++        }
++        if state == self.air || Some(state) == self.water {
++            return false;
++        }
+         self.name(state) == Some("minecraft:lava")
+     }
++    #[inline]
+     fn is_water(&self, state: BlockStateId) -> bool {
++        if Some(state) == self.water {
++            return true;
++        }
++        if state == self.air || state == self.lava {
++            return false;
++        }
+         self.name(state) == Some("minecraft:water")
+     }
+ }
+@@ -119,6 +146,9 @@ pub struct NoiseBasedAquifer<P, F, B> {
+     size_z: i32,
+     statuses: Vec<Option<FluidStatus>>,
+     locations: Vec<i64>,
++    surface_origin: [i32; 2],
++    surface_sizes: [i32; 2],
++    surface_grid: Vec<i32>,
+     surfaces: HashMap<i64, i32>,
+     neighborhood: Option<([i32; 3], [(usize, BlockPos); 12])>,
+     skip_above_y: i32,
+@@ -185,6 +215,9 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
+             size_z: sizes[2],
+             statuses,
+             locations,
++            surface_origin: [0, 0],
++            surface_sizes: [0, 0],
++            surface_grid: Vec::new(),
+             surfaces: HashMap::new(),
+             neighborhood: None,
+             skip_above_y: 0,
+@@ -217,7 +250,17 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
+             .zip(self.statuses.iter().copied())
+     }
+     pub fn cached_surfaces(&self) -> impl Iterator<Item = (i64, i32)> + '_ {
+-        self.surfaces.iter().map(|(key, value)| (*key, *value))
++        let sx = self.surface_sizes[0];
++        let [ox, oz] = self.surface_origin;
++        self.surface_grid
++            .iter()
++            .enumerate()
++            .map(move |(i, &value)| {
++                let x = ox.wrapping_add((i as i32) % sx).wrapping_shl(2);
++                let z = oz.wrapping_add((i as i32) / sx).wrapping_shl(2);
++                (ChunkPos::new(x, z).pack(), value)
++            })
++            .chain(self.surfaces.iter().map(|(key, value)| (*key, *value)))
+     }
+     pub fn should_schedule_fluid_update(&self) -> bool {
+         self.schedule
+@@ -255,8 +298,15 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
+         x: i32,
+         z: i32,
+     ) -> Result<i32, AquiferError> {
+-        let x = (x >> 2).wrapping_shl(2);
+-        let z = (z >> 2).wrapping_shl(2);
++        let qx = x >> 2;
++        let qz = z >> 2;
++        let rx = qx.wrapping_sub(self.surface_origin[0]);
++        let rz = qz.wrapping_sub(self.surface_origin[1]);
++        if rx >= 0 && rx < self.surface_sizes[0] && rz >= 0 && rz < self.surface_sizes[1] {
++            return Ok(self.surface_grid[(rz * self.surface_sizes[0] + rx) as usize]);
++        }
++        let x = qx.wrapping_shl(2);
++        let z = qz.wrapping_shl(2);
+         let key = ChunkPos::new(x, z).pack();
+         if let Some(level) = self.surfaces.get(&key) {
+             return Ok(*level);
+@@ -281,38 +331,44 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
+             [low[0].wrapping_shl(2), 0, low[1].wrapping_shl(2)],
+             [4, 1, 4],
+         )?;
+-        if volume.size() > 2_097_152 {
++        let count = volume.size();
++        if count > 2_097_152 {
+             return Err(AquiferError::InvalidGrid);
+         }
+-        let mut buffer = Vec::new();
+-        buffer
+-            .try_reserve_exact(volume.size())
++        let mut grid = Vec::new();
++        grid.try_reserve_exact(count)
+             .map_err(|_| AquiferError::Allocation)?;
+-        buffer.resize(volume.size(), 0.);
+-        self.samplers
+-            .get(AquiferField::SurfaceLevel)
+-            .sample_volume(context, &mut buffer, volume)?;
+-        self.surfaces
+-            .try_reserve(volume.size())
+-            .map_err(|_| AquiferError::Allocation)?;
+-        let mut maximum = i32::MIN;
+-        let mut index = 0;
+-        for z in 0..sizes[1] {
+-            for x in 0..sizes[0] {
+-                let value = (buffer[index] as f64).floor() as i32;
+-                index += 1;
+-                self.surfaces.insert(
+-                    ChunkPos::new(
+-                        low[0].wrapping_add(x).wrapping_shl(2),
+-                        low[1].wrapping_add(z).wrapping_shl(2),
+-                    )
+-                    .pack(),
+-                    value,
+-                );
+-                maximum = maximum.max(value);
++        let sampler = self.samplers.get(AquiferField::SurfaceLevel);
++        let mut max_val = i32::MIN;
++        if count <= 4096 {
++            SCRATCH_SURFACE.with(|cell| -> Result<(), AquiferError> {
++                let mut buffer = cell.borrow_mut();
++                buffer.resize(count, 0.);
++                sampler.sample_volume(context, &mut buffer[..count], volume)?;
++                for &v in &buffer[..count] {
++                    let value = (v as f64).floor() as i32;
++                    grid.push(value);
++                    max_val = max_val.max(value);
++                }
++                Ok(())
++            })?;
++        } else {
++            let mut buffer = Vec::new();
++            buffer
++                .try_reserve_exact(count)
++                .map_err(|_| AquiferError::Allocation)?;
++            buffer.resize(count, 0.);
++            sampler.sample_volume(context, &mut buffer, volume)?;
++            for &v in &buffer {
++                let value = (v as f64).floor() as i32;
++                grid.push(value);
++                max_val = max_val.max(value);
+             }
+         }
+-        Ok(maximum)
++        self.surface_origin = low;
++        self.surface_sizes = sizes;
++        self.surface_grid = grid;
++        Ok(max_val)
+     }
+     fn grid_index(&self, position: [i32; 3]) -> Result<usize, AquiferError> {
+         let relative: [i32; 3] = std::array::from_fn(|i| position[i].wrapping_sub(self.minimum[i]));

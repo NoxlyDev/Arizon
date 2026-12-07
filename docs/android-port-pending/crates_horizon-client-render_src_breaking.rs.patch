@@ -1,0 +1,106 @@
+diff --git a/crates/horizon-client-render/src/breaking.rs b/crates/horizon-client-render/src/breaking.rs
+index df6d0f33b1..7b27c292b7 100644
+--- a/crates/horizon-client-render/src/breaking.rs
++++ b/crates/horizon-client-render/src/breaking.rs
+@@ -3,23 +3,50 @@ use crate::{camera::joml, mesher::Vertex, models::catalog::BakedModel};
+ use horizon_assets::model::Direction;
+ use std::f32::consts::{FRAC_PI_2, PI};
+ 
+-/// Project in model space: the inverse decal pose cancels the block translation/offset.
+-pub fn decal_uv([x, y, z]: [f32; 3], direction: Direction) -> [f32; 2] {
++struct DecalConstants {
++    sy: f32,
++    cy: f32,
++    sx: f32,
++    cx: f32,
++    quats: [joml::Quat; 6],
++}
++
++static DECAL_CONSTANTS: std::sync::LazyLock<DecalConstants> = std::sync::LazyLock::new(|| {
+     let sy = joml::sin(PI);
+     let cy = joml::cos_from_sin(sy, PI);
+     let sx = joml::sin(-FRAC_PI_2);
+     let cx = joml::cos_from_sin(sx, -FRAC_PI_2);
+-    let p = [cy * x + sy * z, y, -sy * x + cy * z];
+-    let p = [p[0], cx * p[1] - sx * p[2], sx * p[1] + cx * p[2]];
+-    let (angle_x, angle_z) = match direction {
+-        Direction::Down => (PI, 0.0),
+-        Direction::Up => (0.0, 0.0),
+-        Direction::North => (FRAC_PI_2, PI),
+-        Direction::South => (FRAC_PI_2, 0.0),
+-        Direction::West => (FRAC_PI_2, FRAC_PI_2),
+-        Direction::East => (FRAC_PI_2, -FRAC_PI_2),
++    let quats = [
++        joml::Quat::rotation_yxz(0.0, PI, 0.0),
++        joml::Quat::rotation_yxz(0.0, 0.0, 0.0),
++        joml::Quat::rotation_yxz(0.0, FRAC_PI_2, PI),
++        joml::Quat::rotation_yxz(0.0, FRAC_PI_2, 0.0),
++        joml::Quat::rotation_yxz(0.0, FRAC_PI_2, FRAC_PI_2),
++        joml::Quat::rotation_yxz(0.0, FRAC_PI_2, -FRAC_PI_2),
++    ];
++    DecalConstants {
++        sy,
++        cy,
++        sx,
++        cx,
++        quats,
++    }
++});
++
++/// Project in model space: the inverse decal pose cancels the block translation/offset.
++pub fn decal_uv([x, y, z]: [f32; 3], direction: Direction) -> [f32; 2] {
++    let c = &*DECAL_CONSTANTS;
++    let p = [c.cy * x + c.sy * z, y, -c.sy * x + c.cy * z];
++    let p = [p[0], c.cx * p[1] - c.sx * p[2], c.sx * p[1] + c.cx * p[2]];
++    let idx = match direction {
++        Direction::Down => 0,
++        Direction::Up => 1,
++        Direction::North => 2,
++        Direction::South => 3,
++        Direction::West => 4,
++        Direction::East => 5,
+     };
+-    let p = joml::Quat::rotation_yxz(0.0, angle_x, angle_z).transform(p);
++    let p = c.quats[idx].transform(p);
+     [-p[0], -p[1]]
+ }
+ 
+@@ -38,6 +65,9 @@ pub fn geometry(
+     stage: [f32; 2],
+     out: &mut Vec<Vertex>,
+ ) {
++    let layer = if translucent { 12 } else { 11 };
++    let light = stage_light(stage);
++    out.reserve(model.faces.len() * 4);
+     // Vanilla visits all six cull groups and then the unculled faces, even beside solid neighbours.
+     for cull in Direction::ALL.map(Some).into_iter().chain([None]) {
+         for face in model.faces.iter().filter(|face| face.quad.cull == cull) {
+@@ -45,9 +75,9 @@ pub fn geometry(
+                 out.push(Vertex {
+                     pos: (origin + glam::Vec3::from(pos)).to_array(),
+                     uv: decal_uv(pos, face.quad.facing),
+-                    layer: if translucent { 12 } else { 11 },
++                    layer,
+                     color: 0xffff_ffff,
+-                    light: stage_light(stage),
++                    light,
+                     normal: [0; 4],
+ 
+                     glint_uv: [0.0, 0.0],
+@@ -59,6 +89,7 @@ pub fn geometry(
+ 
+ /// Project a block entity's transformed quads onto the same destroy-stage pass.
+ pub fn entity_geometry(vertices: &mut [Vertex], origin: glam::Vec3, stage: [f32; 2]) {
++    let light = stage_light(stage);
+     for quad in vertices.as_chunks_mut::<4>().0 {
+         let positions = [0, 1, 2].map(|i| glam::Vec3::from(quad[i].pos));
+         let normal = (positions[1] - positions[0]).cross(positions[2] - positions[0]);
+@@ -81,7 +112,7 @@ pub fn entity_geometry(vertices: &mut [Vertex], origin: glam::Vec3, stage: [f32;
+             vertex.uv = decal_uv((glam::Vec3::from(vertex.pos) - origin).to_array(), facing);
+             vertex.layer = 11;
+             vertex.color = 0xffff_ffff;
+-            vertex.light = stage_light(stage);
++            vertex.light = light;
+         }
+     }
+ }

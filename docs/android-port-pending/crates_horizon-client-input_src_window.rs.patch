@@ -1,0 +1,88 @@
+diff --git a/crates/horizon-client-input/src/window.rs b/crates/horizon-client-input/src/window.rs
+index 31c2dc89cb..a08b07207b 100644
+--- a/crates/horizon-client-input/src/window.rs
++++ b/crates/horizon-client-input/src/window.rs
+@@ -128,6 +128,28 @@ pub fn vsync_present_mode(supported: &[PresentMode], vsync: bool) -> Option<Pres
+     preferred.iter().copied().find(|m| supported.contains(m))
+ }
+ 
++/// Present mode selection for Android surfaces: avoids Mailbox (which stalls on
++/// buggy Mali drivers) and provides true uncapped presentation via Immediate when VSync is disabled.
++pub fn android_chosen_present_mode(
++    supported: &[PresentMode],
++    vsync: bool,
++    setting: Option<PresentMode>,
++) -> Option<PresentMode> {
++    if vsync {
++        return supported.iter().copied().find(|m| *m == PresentMode::Fifo);
++    }
++    if let Some(m) = setting.filter(|m| supported.contains(m) && *m != PresentMode::Mailbox) {
++        return Some(m);
++    }
++    [
++        PresentMode::Immediate,
++        PresentMode::Mailbox,
++        PresentMode::Fifo,
++    ]
++    .into_iter()
++    .find(|mode| supported.contains(mode))
++}
++
+ /// The present mode for the VSync option and Horizon's present-mode setting
+ /// (`None` for Auto). VSync on always means Fifo, in a window and in
+ /// fullscreen alike, as in vanilla; the setting chooses only while VSync is
+@@ -137,6 +159,13 @@ pub fn chosen_present_mode(
+     vsync: bool,
+     setting: Option<PresentMode>,
+ ) -> Option<PresentMode> {
++    // A Mailbox present can block for seconds in Android's GLES/Vulkan
++    // drivers (seen on Mali) and ANR the activity during loading. The
++    // Android surface avoids Mailbox and presents via Immediate when VSync is off,
++    // or Fifo when VSync is on.
++    if cfg!(target_os = "android") {
++        return android_chosen_present_mode(supported, vsync, setting);
++    }
+     setting
+         .filter(|m| !vsync && supported.contains(m))
+         .or_else(|| vsync_present_mode(supported, vsync))
+@@ -730,6 +759,40 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn android_present_mode_uncapped_and_vsync_handling() {
++        use PresentMode::*;
++        let all = [Mailbox, Fifo, Immediate];
++        // When VSync is on, Android enforces Fifo regardless of other settings
++        for setting in [None, Some(Fifo), Some(Mailbox), Some(Immediate)] {
++            assert_eq!(android_chosen_present_mode(&all, true, setting), Some(Fifo));
++        }
++        // When VSync is off, uncap FPS selects Immediate presentation
++        assert_eq!(
++            android_chosen_present_mode(&all, false, None),
++            Some(Immediate)
++        );
++        assert_eq!(
++            android_chosen_present_mode(&all, false, Some(Immediate)),
++            Some(Immediate)
++        );
++        // Explicit Fifo setting respected even if VSync option is toggled off
++        assert_eq!(
++            android_chosen_present_mode(&all, false, Some(Fifo)),
++            Some(Fifo)
++        );
++        // Mailbox is avoided on Android to prevent Mali ANRs; falls back to Immediate
++        assert_eq!(
++            android_chosen_present_mode(&all, false, Some(Mailbox)),
++            Some(Immediate)
++        );
++        // When driver only exposes Fifo, safely falls back
++        assert_eq!(
++            android_chosen_present_mode(&[Fifo], false, None),
++            Some(Fifo)
++        );
++    }
++
+     #[test]
+     fn video_modes_are_listed_again_only_for_another_monitor() {
+         let mode = |width| VideoMode {

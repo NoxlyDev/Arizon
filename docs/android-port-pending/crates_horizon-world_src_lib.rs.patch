@@ -1,0 +1,12 @@
+diff --git a/crates/horizon-world/src/lib.rs b/crates/horizon-world/src/lib.rs
+index 0dd7c68933..ac05cbd3ea 100644
+--- a/crates/horizon-world/src/lib.rs
++++ b/crates/horizon-world/src/lib.rs
+@@ -146,3 +146,7 @@ pub mod stepped_interpolation;
+ pub mod synced_values;
+ 
+ pub mod inventory_use;
++
++pub mod json_folder;
++
++pub mod native_load_hooks;

@@ -1,0 +1,520 @@
+diff --git a/launcher/src/account/tests.rs b/launcher/src/account/tests.rs
+index 080fe6791b..b3971fb312 100644
+--- a/launcher/src/account/tests.rs
++++ b/launcher/src/account/tests.rs
+@@ -10,8 +10,11 @@ const UUID: &str = "069a79f444e94726a5befca90e38aaf5";
+ /// What the mock answers and what it was asked.
+ #[derive(Default)]
+ struct Mock {
++    legacy: bool,
+     /// Polls left before the token endpoint stops saying authorization_pending.
+     pending: usize,
++    temporary_poll_failures: usize,
++    poll_error: Option<&'static str>,
+     xerr: Option<u64>,
+     owns_game: bool,
+     no_profile: bool,
+@@ -26,6 +29,15 @@ fn reply(status: u16, body: Value) -> (u16, String) {
+ }
+ 
+ fn route(mock: &mut Mock, method: &str, path: &str, auth: &str, body: &str) -> (u16, String) {
++    if path == "/ms/token" && mock.temporary_poll_failures > 0 {
++        mock.temporary_poll_failures -= 1;
++        return reply(503, json!({"error":"temporarily_unavailable"}));
++    }
++    if path == "/ms/token" {
++        if let Some(error) = mock.poll_error {
++            return reply(400, json!({"error":error}));
++        }
++    }
+     let form = |key: &str| {
+         body.split('&')
+             .filter_map(|p| p.split_once('='))
+@@ -34,8 +46,17 @@ fn route(mock: &mut Mock, method: &str, path: &str, auth: &str, body: &str) -> (
+     };
+     match (method, path) {
+         ("POST", "/ms/devicecode") => {
+-            assert_eq!(form("client_id").as_deref(), Some("test-client"));
+-            assert_eq!(form("scope").as_deref(), Some(SCOPE));
++            let legacy = form("client_id").as_deref() == Some("00000000441cc96b");
++            if legacy {
++                assert_eq!(
++                    form("scope").as_deref(),
++                    Some("service::user.auth.xboxlive.com::MBI_SSL")
++                );
++                assert_eq!(form("response_type").as_deref(), Some("device_code"));
++            } else {
++                assert_eq!(form("client_id").as_deref(), Some("test-client"));
++                assert_eq!(form("scope").as_deref(), Some(SCOPE));
++            }
+             reply(
+                 200,
+                 json!({"user_code": "ABCD-EFGH", "device_code": "dev-1", "verification_uri": "https://www.microsoft.com/link", "expires_in": 900, "interval": 1}),
+@@ -63,10 +84,16 @@ fn route(mock: &mut Mock, method: &str, path: &str, auth: &str, body: &str) -> (
+         },
+         ("POST", "/xbl") => {
+             let v: Value = serde_json::from_str(body).unwrap();
+-            assert!(v["Properties"]["RpsTicket"]
+-                .as_str()
+-                .unwrap()
+-                .starts_with("d=ms-access-"));
++            assert!(
++                v["Properties"]["RpsTicket"]
++                    .as_str()
++                    .unwrap()
++                    .starts_with(if mock.legacy {
++                        "t=ms-access-"
++                    } else {
++                        "d=ms-access-"
++                    })
++            );
+             assert_eq!(v["RelyingParty"], "http://auth.xboxlive.com");
+             reply(
+                 200,
+@@ -217,6 +244,7 @@ fn the_whole_chain() {
+     assert_eq!(
+         account,
+         Account {
++            provider: Default::default(),
+             uuid: UUID.into(),
+             name: "Notch".into(),
+             skin: Some((
+@@ -254,11 +282,66 @@ fn the_whole_chain() {
+     assert!(!format!("{secrets:?}").contains("mc-token"));
+ }
+ 
++#[test]
++fn legacy_device_flow_uses_live_scope_and_ticket_prefix() {
++    let (_, ep) = mock(|m| m.legacy = true);
++    let id = "00000000441cc96b";
++    let code = device_code(&ep, id).unwrap();
++    let tokens = match poll(&ep, id, &code).unwrap() {
++        Poll::Done(t) => t,
++        _ => panic!("Expected mock token"),
++    };
++    assert!(tokens.legacy);
++    let (profile, secrets) = finish_sign_in(&ep, tokens).unwrap();
++    assert_eq!(profile.uuid, UUID);
++    assert_eq!(secrets.minecraft_token, "mc-token");
++    let refreshed = refresh_ms(&ep, id, "ms-refresh-1").unwrap();
++    assert!(refreshed.legacy);
++}
++#[test]
++fn legacy_endpoints_are_distinct_from_entra() {
++    let ep = Endpoints::live();
++    assert_eq!(
++        microsoft_endpoint(&ep, "00000000441cc96b", false),
++        "https://login.live.com/oauth20_connect.srf"
++    );
++    assert_eq!(
++        microsoft_endpoint(&ep, "00000000441cc96b", true),
++        "https://login.live.com/oauth20_token.srf"
++    );
++    assert!(!legacy_client("not-a-client"));
++    assert!(!legacy_client("00000000-1111-2222-3333-444444444444"));
++}
++
++#[test]
++fn android_session_keeps_valid_tokens_and_renews_legacy_tokens() {
++    let (mock_state, ep) = mock(|m| m.legacy = true);
++    let account = notch();
++    let (_, kept) = fresh(&ep, "00000000441cc96b", &account, secrets("mc-token", true)).unwrap();
++    assert!(mock_state.lock().unwrap().log.is_empty());
++    let stale = Secrets {
++        minecraft_expires_at: 0,
++        ..kept
++    };
++    let (renewed, tokens) = fresh(&ep, "00000000441cc96b", &account, stale).unwrap();
++    assert_eq!(renewed.uuid, account.uuid);
++    assert_eq!(tokens.refresh_token, "ms-refresh-2");
++    assert!(
++        mock_state
++            .lock()
++            .unwrap()
++            .log
++            .iter()
++            .any(|(_, path, _)| path == "/mc/entitlements/mcstore")
++    );
++}
++
+ #[test]
+ fn login_with_xbox_signs_in_when_launcher_login_refuses() {
+     for status in [401, 404, 503] {
+         let (m, ep) = mock(|m| m.launcher_login_refused = Some(status));
+         let ms = MsTokens {
++            legacy: false,
+             access: "ms-access-1".into(),
+             refresh: "r".into(),
+         };
+@@ -290,6 +373,7 @@ fn login_with_xbox_signs_in_when_launcher_login_refuses() {
+         m.owns_game = false;
+     });
+     let ms = MsTokens {
++        legacy: false,
+         access: "ms-access-1".into(),
+         refresh: "r".into(),
+     };
+@@ -298,6 +382,7 @@ fn login_with_xbox_signs_in_when_launcher_login_refuses() {
+ 
+ fn notch() -> Account {
+     Account {
++        provider: Default::default(),
+         uuid: UUID.into(),
+         name: "Notch".into(),
+         skin: None,
+@@ -308,6 +393,7 @@ fn notch() -> Account {
+ /// A signed-in account's secrets: a token good for two hours, and the last ownership answer.
+ fn secrets(token: &str, owns: bool) -> Secrets {
+     Secrets {
++        provider: Provider::Microsoft,
+         refresh_token: "ms-refresh-1".into(),
+         sign_in_required: false,
+         minecraft_token: token.into(),
+@@ -358,6 +444,7 @@ fn refresh_only_when_the_token_runs_out() {
+     );
+     assert!(renewed_account.skin.is_some());
+     let revoked = Secrets {
++        provider: Provider::Microsoft,
+         refresh_token: "revoked".into(),
+         minecraft_expires_at: 0,
+         ..kept
+@@ -505,6 +592,7 @@ fn any_owner_opens_the_gate_and_the_one_who_plays_brings_the_session() {
+     let mut accounts = signed_in(&store, &secrets("mc-token", true));
+     // A second account, no longer in the keychain, plays.
+     accounts.accounts.push(Account {
++        provider: Default::default(),
+         uuid: "other".into(),
+         name: "Alex".into(),
+         skin: None,
+@@ -513,10 +601,11 @@ fn any_owner_opens_the_gate_and_the_one_who_plays_brings_the_session() {
+     accounts.selected = Some("other".into());
+     let pass = launch(&ep, Some("test-client"), &store, &mut accounts).unwrap();
+     assert!(pass.session.is_none());
+-    assert!(pass
+-        .offline
+-        .unwrap()
+-        .starts_with("Alex is no longer signed in"));
++    assert!(
++        pass.offline
++            .unwrap()
++            .starts_with("Alex is no longer signed in")
++    );
+     assert_eq!(pass.owner.unwrap().0.name, "Notch");
+     // An offline name plays: Notch is asked, and no session goes to the game.
+     accounts.selected = None;
+@@ -546,9 +635,11 @@ fn offline_names_play_only_beside_an_owner() {
+     assert!(!accounts.has_owner(&store));
+     let (_, ep) = mock(|_| {});
+     assert!(launch(&ep, Some("test-client"), &store, &mut accounts).is_err());
+-    assert!(accounts
+-        .play_as(&store, Player::Offline("Builder_2".into()))
+-        .is_err());
++    assert!(
++        accounts
++            .play_as(&store, Player::Offline("Builder_2".into()))
++            .is_err()
++    );
+ }
+ 
+ #[test]
+@@ -599,23 +690,30 @@ fn the_developer_option_plays_offline_names_without_an_owner() {
+ #[test]
+ fn refusals_have_messages() {
+     let tokens = || MsTokens {
++        legacy: false,
+         access: "ms-access-1".into(),
+         refresh: "r".into(),
+     };
+     let (_, ep) = mock(|m| m.xerr = Some(2148916233));
+-    assert!(finish_sign_in(&ep, tokens())
+-        .unwrap_err()
+-        .contains("no Xbox profile"));
++    assert!(
++        finish_sign_in(&ep, tokens())
++            .unwrap_err()
++            .contains("no Xbox profile")
++    );
+     let (_, ep) = mock(|m| m.xerr = Some(2148916238));
+-    assert!(finish_sign_in(&ep, tokens())
+-        .unwrap_err()
+-        .contains("child account"));
++    assert!(
++        finish_sign_in(&ep, tokens())
++            .unwrap_err()
++            .contains("child account")
++    );
+     let (_, ep) = mock(|m| m.owns_game = false);
+     assert_eq!(finish_sign_in(&ep, tokens()).unwrap_err(), DOES_NOT_OWN);
+     let (_, ep) = mock(|m| m.no_profile = true);
+-    assert!(finish_sign_in(&ep, tokens())
+-        .unwrap_err()
+-        .contains("no Minecraft profile"));
++    assert!(
++        finish_sign_in(&ep, tokens())
++            .unwrap_err()
++            .contains("no Minecraft profile")
++    );
+     assert_eq!(
+         oauth_error(&json!({"error": "authorization_declined"})),
+         "Sign-in was declined in the browser."
+@@ -623,7 +721,7 @@ fn refusals_have_messages() {
+     // Nothing listening: a message, not a URL.
+     assert_eq!(
+         device_code(&offline(), "x").unwrap_err(),
+-        "Could not reach Microsoft. Check your internet connection."
++        "Could not reach Microsoft (ConnectionFailed). Check your internet connection."
+     );
+ }
+ 
+@@ -642,12 +740,14 @@ fn accounts_keep_secrets_in_the_store_only() {
+     let store = MemoryStore::default();
+     let mut accounts = Accounts::default();
+     let account = Account {
++        provider: Default::default(),
+         uuid: UUID.into(),
+         name: "Notch".into(),
+         skin: None,
+         cape: None,
+     };
+     let secrets = Secrets {
++        provider: Provider::Microsoft,
+         refresh_token: "r".into(),
+         sign_in_required: false,
+         minecraft_token: "mc-secret".into(),
+@@ -878,6 +978,7 @@ fn has_owner_asks_the_selected_account_first() {
+         .add(
+             &store,
+             Account {
++                provider: Default::default(),
+                 uuid: "other".into(),
+                 name: "Other".into(),
+                 skin: None,
+@@ -944,12 +1045,14 @@ fn only_the_typed_macos_removed_executable_failure_gets_the_restart_message() {
+ fn session_files_are_private_and_complete() {
+     let dir = std::env::temp_dir().join(format!("horizon-launcher-session-{}", std::process::id()));
+     let account = Account {
++        provider: Default::default(),
+         uuid: UUID.into(),
+         name: "Notch".into(),
+         skin: None,
+         cape: None,
+     };
+     let secrets = Secrets {
++        provider: Provider::Microsoft,
+         refresh_token: "r".into(),
+         sign_in_required: false,
+         minecraft_token: "mc-token".into(),
+@@ -980,18 +1083,20 @@ fn session_files_are_private_and_complete() {
+ 
+ #[test]
+ fn client_id_is_configuration() {
+-    // The run-time variable overrides; empty means not configured.
+-    std::env::set_var("HORIZON_MSA_CLIENT_ID", " ");
+-    assert_eq!(client_id(), None);
+-    std::env::set_var(
+-        "HORIZON_MSA_CLIENT_ID",
+-        "00000000-1111-2222-3333-444444444444",
++    // Pure precedence checks: never mutate process-wide configuration in parallel tests.
++    assert_eq!(configured_client_id(None, None), None);
++    assert_eq!(
++        configured_client_id(Some(" ".into()), Some("compiled-client")),
++        None
+     );
+     assert_eq!(
+-        client_id().as_deref(),
+-        Some("00000000-1111-2222-3333-444444444444")
++        configured_client_id(None, Some(" compiled-client ")).as_deref(),
++        Some("compiled-client")
++    );
++    assert_eq!(
++        configured_client_id(Some(" runtime-client ".into()), Some("compiled-client")).as_deref(),
++        Some("runtime-client")
+     );
+-    std::env::remove_var("HORIZON_MSA_CLIENT_ID");
+ }
+ 
+ #[test]
+@@ -1002,6 +1107,7 @@ fn offline_names_switch_with_accounts() {
+         .unwrap();
+     let mut a = Accounts {
+         accounts: vec![Account {
++            provider: Default::default(),
+             uuid: "abc".into(),
+             name: "Ludo".into(),
+             skin: None,
+@@ -1151,6 +1257,7 @@ fn a_running_game_gets_a_renewed_session_only_when_ready() {
+     signed_in(
+         &store,
+         &Secrets {
++            provider: Provider::Microsoft,
+             refresh_token: "revoked".into(),
+             ..secrets("old-minecraft", true)
+         },
+@@ -1169,6 +1276,7 @@ fn revoked_refresh_is_remembered_until_a_successful_sign_in() {
+     let mut accounts = signed_in(
+         &store,
+         &Secrets {
++            provider: Provider::Microsoft,
+             refresh_token: "revoked".into(),
+             ..secrets("old-minecraft", true)
+         },
+@@ -1431,6 +1539,7 @@ fn refresh_reports_real_service_steps_in_order() {
+     let (account, secrets) = finish_sign_in_with_progress(
+         &ep,
+         MsTokens {
++            legacy: false,
+             access: "ms-access-1".into(),
+             refresh: "fresh".into(),
+         },
+@@ -1476,6 +1585,7 @@ fn a_launch_as_another_account_leaves_the_selected_one() {
+     let mut accounts = signed_in(&store, &secrets("mc-token", true));
+     let alex = "0f22b7ed5e3d4a2c9bfe2f6f8f1f6a01";
+     accounts.accounts.push(Account {
++        provider: Default::default(),
+         uuid: alex.into(),
+         name: "Alex".into(),
+         skin: None,
+@@ -1508,3 +1618,143 @@ fn a_launch_as_another_account_leaves_the_selected_one() {
+     assert_eq!(gone.unwrap_err(), "That account isn't signed in.");
+     assert_eq!(accounts.player(), Player::Microsoft(UUID.into()));
+ }
++
++#[test]
++fn temporary_poll_outage_preserves_device_code_until_recovery() {
++    let (m, ep) = mock(|m| m.temporary_poll_failures = 3);
++    let code = device_code(&ep, "test-client").unwrap();
++    assert!(matches!(
++        poll(&ep, "test-client", &code).unwrap(),
++        Poll::Retry(_)
++    ));
++    assert!(matches!(
++        poll(&ep, "test-client", &code).unwrap(),
++        Poll::Done(_)
++    ));
++    let m = m.lock().unwrap();
++    assert_eq!(
++        m.log
++            .iter()
++            .filter(|(_, p, _)| p == "/ms/devicecode")
++            .count(),
++        1
++    );
++}
++#[test]
++fn invalid_configuration_errors_are_not_retryable() {
++    assert!(transient_network(ureq::ErrorKind::Dns));
++    assert!(!transient_network(ureq::ErrorKind::InvalidUrl));
++    assert!(!transient_network(ureq::ErrorKind::ProxyUnauthorized));
++    assert_eq!(
++        contact_error("Microsoft", ureq::ErrorKind::Dns),
++        "Could not reach Microsoft (Dns). Check your internet connection."
++    );
++}
++
++#[test]
++fn declined_registration_is_terminal_without_network_retries() {
++    let (m, ep) = mock(|m| m.poll_error = Some("invalid_client"));
++    let code = device_code(&ep, "test-client").unwrap();
++    assert!(
++        poll(&ep, "test-client", &code)
++            .err()
++            .unwrap()
++            .contains("client ID")
++    );
++    assert_eq!(
++        m.lock()
++            .unwrap()
++            .log
++            .iter()
++            .filter(|(_, p, _)| p == "/ms/token")
++            .count(),
++        1
++    );
++}
++#[test]
++fn cancelled_and_expired_flows_stop_without_polling() {
++    let (m, ep) = mock(|_| {});
++    let mut code = device_code(&ep, "test-client").unwrap();
++    assert_eq!(
++        wait_for_sign_in(&ep, "test-client", &code, &|| true)
++            .err()
++            .unwrap(),
++        "Sign-in cancelled."
++    );
++    code.expires_at = now().saturating_sub(1);
++    assert!(
++        wait_for_sign_in(&ep, "test-client", &code, &|| false)
++            .err()
++            .unwrap()
++            .contains("expired")
++    );
++    assert_eq!(
++        m.lock()
++            .unwrap()
++            .log
++            .iter()
++            .filter(|(_, p, _)| p == "/ms/token")
++            .count(),
++        0
++    );
++}
++
++#[test]
++fn a_late_selected_session_does_not_restore_an_account_the_ui_switched_away_from() {
++    struct SwitchOnRead {
++        inner: MemoryStore,
++        path: std::path::PathBuf,
++    }
++    impl SecretStore for SwitchOnRead {
++        fn persistent(&self) -> bool {
++            false
++        }
++        fn get(&self, key: &str) -> Result<Option<String>, String> {
++            let mut accounts = Accounts::load_from(&self.path);
++            accounts.selected = None;
++            accounts.save_to(&self.path)?;
++            self.inner.get(key)
++        }
++        fn set(&self, key: &str, secret: &str) -> Result<(), String> {
++            self.inner.set(key, secret)
++        }
++        fn delete(&self, key: &str) -> Result<(), String> {
++            self.inner.delete(key)
++        }
++    }
++    let root =
++        std::env::temp_dir().join(format!("horizon-selected-session-{}", std::process::id()));
++    std::fs::create_dir_all(&root).unwrap();
++    let path = root.join("accounts.json");
++    let inner = MemoryStore::default();
++    let accounts = signed_in(&inner, &secrets("kept-token", true));
++    accounts.save_to(&path).unwrap();
++    let before = inner.get(UUID).unwrap();
++    let store = SwitchOnRead {
++        inner,
++        path: path.clone(),
++    };
++    let (_, ep) = mock(|_| {});
++    assert!(
++        session::selected_session_with(&ep, "test-client", &store, &path)
++            .unwrap_err()
++            .contains("account changed")
++    );
++    assert!(Accounts::load_from(&path).selected().is_none());
++    assert_eq!(store.inner.get(UUID).unwrap(), before);
++    std::fs::remove_dir_all(root).unwrap();
++}
++
++#[test]
++fn native_sign_out_reports_busy_without_blocking_or_forgetting_the_account() {
++    let store = MemoryStore::default();
++    let mut accounts = signed_in(&store, &secrets("kept", true));
++    let guard = session::lock(&store).unwrap();
++    assert!(accounts.remove_when_idle(&store, UUID).is_err());
++    assert!(accounts.selected().is_some());
++    assert!(store.get(UUID).unwrap().is_some());
++    drop(guard);
++    accounts.remove_when_idle(&store, UUID).unwrap();
++    assert!(accounts.selected().is_none());
++    assert!(store.get(UUID).unwrap().is_none());
++}

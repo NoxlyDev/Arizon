@@ -1,0 +1,44 @@
+diff --git a/crates/horizon-world/src/worldgen/bulk_section.rs b/crates/horizon-world/src/worldgen/bulk_section.rs
+index 9628ac5108..b22cee0e06 100644
+--- a/crates/horizon-world/src/worldgen/bulk_section.rs
++++ b/crates/horizon-world/src/worldgen/bulk_section.rs
+@@ -2,7 +2,7 @@
+ use super::{
+     feature_region::{RegionError, TerrainRegion},
+     placement::{PlacementContext, PlacementQueryError},
+-    terrain::{TerrainBlockStates, TerrainError},
++    terrain::TerrainBlockStates,
+ };
+ use crate::{heightmap::HeightmapType, registry::BlockStateId};
+ use horizon_core::position::{BlockPos, SectionPos};
+@@ -34,6 +34,7 @@ impl<'a, 'r, B: TerrainBlockStates> TerrainBulkAccess<'a, 'r, B> {
+             last: None,
+         })
+     }
++    #[inline]
+     fn resolve(&mut self, p: [i32; 3]) -> Result<Option<SectionPos>, RegionError> {
+         let section = BlockPos::new(p[0], p[1], p[2]).section();
+         let index = section.y.wrapping_sub(self.min_section);
+@@ -66,18 +67,19 @@ impl<'a, 'r, B: TerrainBlockStates> TerrainBulkAccess<'a, 'r, B> {
+     }
+     /// Direct section reads retain cave/void air in otherwise all-air sections.
+     /// Positions outside the vertical range return AIR without a chunk lookup.
++    #[inline]
+     pub fn block(&mut self, position: [i32; 3]) -> Result<BlockStateId, RegionError> {
+         let Some(section) = self.resolve(position)? else {
+             return Ok(self.air);
+         };
+         let index = section.y.wrapping_sub(self.min_section) as usize;
+         let p = BlockPos::new(position[0], position[1], position[2]);
+-        self.region
++        Ok(self
++            .region
+             .chunk(section.x, section.z)?
+             .section(index)
+             .ok_or(RegionError::InvalidChunks)?
+-            .get(p.section_index())
+-            .map_err(|e| TerrainError::from(e).into())
++            .state(p.section_index()))
+     }
+     /// Raw section mutation: no chunk heightmap, POI, light or neighbor effects.
+     /// The caller is responsible for checking the region's write permissions.

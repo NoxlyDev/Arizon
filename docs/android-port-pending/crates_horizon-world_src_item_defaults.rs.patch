@@ -1,0 +1,13 @@
+diff --git a/crates/horizon-world/src/item_defaults.rs b/crates/horizon-world/src/item_defaults.rs
+index 795b8eac3a..6233c68818 100644
+--- a/crates/horizon-world/src/item_defaults.rs
++++ b/crates/horizon-world/src/item_defaults.rs
+@@ -21,7 +21,7 @@ use std::{collections::BTreeMap, fs, io, path::Path};
+ /// 79.
+ #[inline(never)]
+ pub fn native_modify_default_components(item: &str, components: &mut Map<String, Value>) {
+-    let _ = (item, components);
++    crate::native_load_hooks::modify_default_components(item, components);
+ }
+ 
+ /// Every item's default components at `root`, by item id, with the mods'

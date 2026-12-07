@@ -1,0 +1,108 @@
+diff --git a/crates/horizon-world/src/worldgen/material_stage.rs b/crates/horizon-world/src/worldgen/material_stage.rs
+index 121573ba49..fd477b4cf8 100644
+--- a/crates/horizon-world/src/worldgen/material_stage.rs
++++ b/crates/horizon-world/src/worldgen/material_stage.rs
+@@ -265,6 +265,22 @@ pub fn build_surface<R: RandomSource, S: MaterialSurfaceQueries, B: TerrainBlock
+     inputs: SurfaceInputs<'_, R, S>,
+     extensions: &MaterialExtensions<R::Positional>,
+ ) -> Result<(), SurfaceError>
++where
++    R::Positional: Clone,
++{
++    build_surface_ref(chunk, &rule, inputs, extensions)
++}
++
++pub(crate) fn build_surface_ref<
++    R: RandomSource,
++    S: MaterialSurfaceQueries,
++    B: TerrainBlockStates,
++>(
++    chunk: &mut TerrainChunk<'_, B>,
++    rule: &MaterialRule,
++    inputs: SurfaceInputs<'_, R, S>,
++    extensions: &MaterialExtensions<R::Positional>,
++) -> Result<(), SurfaceError>
+ where
+     R::Positional: Clone,
+ {
+@@ -306,7 +322,7 @@ where
+ }
+ fn build_columns<R: RandomSource, S: MaterialSurfaceQueries, B: TerrainBlockStates>(
+     chunk: &mut TerrainChunk<'_, B>,
+-    rule: MaterialRule,
++    rule: &MaterialRule,
+     worker: &mut MaterialConditions<R, S>,
+     extensions: &MaterialExtensions<R::Positional>,
+     write_min_y: i32,
+@@ -316,21 +332,30 @@ where
+     R::Positional: Clone,
+ {
+     let min = chunk.min_y();
+-    let rule = worker.add_rule(rule)?;
++    let rule = worker.add_rule_ref(rule)?;
+     let variants = worker.surface_variants(rule)?;
+     let cx = chunk.position().x.wrapping_shl(4);
+     let cz = chunk.position().z.wrapping_shl(4);
++    // Prime WorldSurfaceWg once up front instead of checking on every column/neighbor read.
++    if chunk.heightmap(HeightmapType::WorldSurfaceWg).is_none() {
++        chunk.prime_heightmaps(&[HeightmapType::WorldSurfaceWg])?;
++    }
+     // One block-id buffer, refilled per column and kept across columns.
+     let mut cache = Vec::new();
+     for lx in 0..16 {
+         for lz in 0..16 {
+             let x = cx.wrapping_add(lx);
+             let z = cz.wrapping_add(lz);
+-            let original_top = first_available(chunk, lx, lz)?;
++            let original_top = chunk
++                .heightmap(HeightmapType::WorldSurfaceWg)
++                .unwrap()
++                .first_available(lx, lz)
++                .map_err(TerrainError::from)?;
+             let biome = worker
+                 .biome_at(BlockPos::new(x, original_top, z))?
+                 .ok_or(MaterialRuleError::MissingBiome)?;
+-            if biome.as_ref() == "minecraft:eroded_badlands" {
++            let is_badlands = biome.as_ref() == "minecraft:eroded_badlands";
++            if is_badlands {
+                 extensions.eroded_badlands(
+                     &mut Column::new(
+                         chunk,
+@@ -347,17 +372,26 @@ where
+                     min,
+                 )?;
+             }
+-            let top = first_available(chunk, lx, lz)?;
+-            let gx = first_available(chunk, (lx + 1).min(15), lz)?.wrapping_sub(first_available(
+-                chunk,
+-                (lx - 1).max(0),
+-                lz,
+-            )?);
+-            let gz = first_available(chunk, lx, (lz + 1).min(15))?.wrapping_sub(first_available(
+-                chunk,
+-                lx,
+-                (lz - 1).max(0),
+-            )?);
++            let hm = chunk.heightmap(HeightmapType::WorldSurfaceWg).unwrap();
++            let top = if is_badlands {
++                hm.first_available(lx, lz).map_err(TerrainError::from)?
++            } else {
++                original_top
++            };
++            let gx = hm
++                .first_available((lx + 1).min(15), lz)
++                .map_err(TerrainError::from)?
++                .wrapping_sub(
++                    hm.first_available((lx - 1).max(0), lz)
++                        .map_err(TerrainError::from)?,
++                );
++            let gz = hm
++                .first_available(lx, (lz + 1).min(15))
++                .map_err(TerrainError::from)?
++                .wrapping_sub(
++                    hm.first_available(lx, (lz - 1).max(0))
++                        .map_err(TerrainError::from)?,
++                );
+             worker.update_xz(x, z, gx, gz);
+             let mut above = 0i32;
+             let mut water = i32::MIN;

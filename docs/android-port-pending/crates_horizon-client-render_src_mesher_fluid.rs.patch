@@ -1,0 +1,85 @@
+diff --git a/crates/horizon-client-render/src/mesher/fluid.rs b/crates/horizon-client-render/src/mesher/fluid.rs
+index d7da0d400a..60cd9934c1 100644
+--- a/crates/horizon-client-render/src/mesher/fluid.rs
++++ b/crates/horizon-client-render/src/mesher/fluid.rs
+@@ -160,6 +160,7 @@ struct FlowView<'a> {
+     info: &'a [Info],
+ }
+ impl FlowView<'_> {
++    #[inline]
+     fn id(&self, p: BlockPos) -> u32 {
+         self.pad.blocks[pi(p.x, p.y, p.z)]
+     }
+@@ -167,18 +168,23 @@ impl FlowView<'_> {
+ impl FluidFlowWorld for FlowView<'_> {
+     type Error = Infallible;
+     type Block = u32;
++    #[inline]
+     fn fluid(&mut self, p: BlockPos) -> Result<FluidState, Infallible> {
+         Ok(self.info[self.id(p) as usize].fluid)
+     }
++    #[inline]
+     fn block(&mut self, p: BlockPos) -> Result<u32, Infallible> {
+         Ok(self.id(p))
+     }
++    #[inline]
+     fn blocks_fluid_flow(&self, state: u32) -> bool {
+         self.info[state as usize].blocks_flow
+     }
++    #[inline]
+     fn is_ice_class(&self, state: u32) -> bool {
+         self.info[state as usize].ice
+     }
++    #[inline]
+     fn is_face_sturdy(
+         &mut self,
+         state: u32,
+@@ -300,10 +306,11 @@ pub(super) fn tesselate(
+         sw = average(s, w, [x - 1, y, z + 1]);
+     }
+     let light = |p: [i32; 3]| {
+-        let above = [p[0], p[1] + 1, p[2]];
++        let idx = pi(p[0], p[1], p[2]);
++        let above_idx = idx + super::P * super::P;
+         pack_coords(lighting::max_coords(
+-            lighting::coords(pad, at(p), p),
+-            lighting::coords(pad, at(above), above),
++            lighting::packed_coords(&info[pad.blocks[idx] as usize], pad.light[idx]),
++            lighting::packed_coords(&info[pad.blocks[above_idx] as usize], pad.light[above_idx]),
+         ))
+     };
+     let (still, flow, overlay) = if water {
+@@ -320,15 +327,19 @@ pub(super) fn tesselate(
+     } else {
+         &mut out.solid
+     };
+-    let mut sprite_layers = Vec::new();
++    let mut sprite_layers = [0u16; 4];
++    let mut sprite_count = 0usize;
+     let mut quad = |v: [([f32; 3], [f32; 2]); 4],
+                     layer: u16,
+                     color: u32,
+                     light: u16,
+                     back: bool,
+                     face: usize| {
+-        if tables.is_animated(layer) && !sprite_layers.contains(&layer) {
+-            sprite_layers.push(layer);
++        if tables.is_animated(layer) && !sprite_layers[..sprite_count].contains(&layer) {
++            if sprite_count < sprite_layers.len() {
++                sprite_layers[sprite_count] = layer;
++                sprite_count += 1;
++            }
+         }
+         let color = fluid_face(color, face);
+         let vertex = |(pos, uv)| TerrainVertex::new(pos, uv, layer, color, light);
+@@ -459,7 +470,9 @@ pub(super) fn tesselate(
+             d as usize,
+         );
+     }
+-    out.sprite_layers.extend(sprite_layers);
++    for &layer in &sprite_layers[..sprite_count] {
++        out.note_sprite_layer(layer);
++    }
+ }
+ 
+ #[cfg(test)]

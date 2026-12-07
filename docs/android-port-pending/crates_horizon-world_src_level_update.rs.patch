@@ -1,0 +1,13 @@
+diff --git a/crates/horizon-world/src/level/update.rs b/crates/horizon-world/src/level/update.rs
+index 7735cff735..22b2def8ad 100644
+--- a/crates/horizon-world/src/level/update.rs
++++ b/crates/horizon-world/src/level/update.rs
+@@ -307,7 +307,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
+         if current == state {
+             return None;
+         }
+-        let old = self.level.set_raw(pos, state)?;
++        let old = self.level.set_raw_with_flags(pos, state, update_flags)?;
+         if old == state {
+             return None;
+         }

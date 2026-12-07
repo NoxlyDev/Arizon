@@ -1,0 +1,174 @@
+diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol/src/connection.rs
+index 7136a60a99..c6cb17e4a7 100644
+--- a/crates/horizon-protocol/src/connection.rs
++++ b/crates/horizon-protocol/src/connection.rs
+@@ -83,11 +83,8 @@ impl Read for Pipe {
+                 }
+             };
+         }
+-        let n = out.len().min(state.0.len());
+-        for (o, b) in out.iter_mut().zip(state.0.drain(..n)) {
+-            *o = b;
+-        }
+-        Ok(n)
++        // Bulk slice memcpy via VecDeque's Read impl instead of byte-by-byte drain.
++        Read::read(&mut state.0, out)
+     }
+ }
+ impl Write for Pipe {
+@@ -97,7 +94,7 @@ impl Write for Pipe {
+             return Err(std::io::ErrorKind::BrokenPipe.into());
+         }
+         state.0.extend(data);
+-        self.end.outgoing.ready.notify_all();
++        self.end.outgoing.ready.notify_one();
+         Ok(data.len())
+     }
+     fn flush(&mut self) -> std::io::Result<()> {
+@@ -170,6 +167,7 @@ pub struct Counters {
+ pub struct ConnReader {
+     stream: Stream,
+     buffer: Vec<u8>,
++    cursor: usize,
+     decrypt: Option<Cfb8>,
+     pub threshold: Option<usize>,
+     pub counters: Arc<Counters>,
+@@ -187,6 +185,7 @@ pub struct ConnWriter {
+     encrypt: Option<Cfb8>,
+     pub threshold: Option<usize>,
+     counters: Arc<Counters>,
++    scratch: Vec<u8>,
+ }
+ /// `InetAddress.getByName` under Java's default `java.net.preferIPv6Addresses=false`: IPv4
+ /// addresses first, whatever order the system resolver gives (macOS lists IPv6 first). Vanilla
+@@ -291,6 +290,7 @@ impl Connection {
+             reader: ConnReader {
+                 stream,
+                 buffer: Vec::new(),
++                cursor: 0,
+                 decrypt: None,
+                 threshold: None,
+                 counters: counters.clone(),
+@@ -300,6 +300,7 @@ impl Connection {
+                 encrypt: None,
+                 threshold: None,
+                 counters,
++                scratch: Vec::new(),
+             },
+         })
+     }
+@@ -317,7 +318,7 @@ impl Connection {
+     pub fn enable_encryption(&mut self, secret: &[u8; 16]) {
+         let mut decrypt = Cfb8::new(secret, secret);
+         // Bytes already read past the last packet were sent encrypted.
+-        decrypt.decrypt(&mut self.reader.buffer);
++        decrypt.decrypt(&mut self.reader.buffer[self.reader.cursor..]);
+         self.reader.decrypt = Some(decrypt);
+         self.writer.encrypt = Some(Cfb8::new(secret, secret));
+     }
+@@ -341,20 +342,57 @@ impl ConnReader {
+     /// Block until a whole packet arrives: (id, payload).
+     pub fn recv(&mut self) -> Result<(i32, Vec<u8>)> {
+         loop {
+-            if let Some(frame) = frame::split(&mut self.buffer)? {
+-                let body = frame::decompress(frame, self.threshold)?;
+-                if body.is_empty() {
+-                    // A frame with no packet in it. Vanilla's PacketDecoder
+-                    // only decodes a packet from a readable buffer, so an
+-                    // empty compressed frame is skipped and the connection
+-                    // stays up.
+-                    continue;
++            if let Some((payload_start, frame_end)) =
++                frame::split_slice(&self.buffer[self.cursor..])?
++            {
++                let frame_slice =
++                    &self.buffer[self.cursor + payload_start..self.cursor + frame_end];
++                let decoded = match frame::decompress_slice(frame_slice, self.threshold)? {
++                    std::borrow::Cow::Borrowed(body) => {
++                        if body.is_empty() {
++                            None
++                        } else {
++                            let mut r = Reader::new(body);
++                            let id = r.varint()?;
++                            Some((id, body[r.position()..].to_vec()))
++                        }
++                    }
++                    std::borrow::Cow::Owned(mut body) => {
++                        if body.is_empty() {
++                            None
++                        } else {
++                            let mut r = Reader::new(&body);
++                            let id = r.varint()?;
++                            let start = r.position();
++                            if start > 0 {
++                                let rem = body.len() - start;
++                                body.copy_within(start.., 0);
++                                body.truncate(rem);
++                            }
++                            Some((id, body))
++                        }
++                    }
++                };
++                self.cursor += frame_end;
++                if self.cursor == self.buffer.len() {
++                    self.buffer.clear();
++                    self.cursor = 0;
++                }
++                if let Some((id, payload)) = decoded {
++                    self.counters.received.fetch_add(1, Ordering::Relaxed);
++                    return Ok((id, payload));
+                 }
+-                let mut r = Reader::new(&body);
+-                let id = r.varint()?;
+-                let start = r.position();
+-                self.counters.received.fetch_add(1, Ordering::Relaxed);
+-                return Ok((id, body[start..].to_vec()));
++                // A frame with no packet in it. Vanilla's PacketDecoder
++                // only decodes a packet from a readable buffer, so an
++                // empty compressed frame is skipped and the connection
++                // stays up.
++                continue;
++            }
++            if self.cursor > 0 && (self.cursor >= 32768 || self.cursor >= self.buffer.len() / 2) {
++                let rem = self.buffer.len() - self.cursor;
++                self.buffer.copy_within(self.cursor.., 0);
++                self.buffer.truncate(rem);
++                self.cursor = 0;
+             }
+             let mut chunk = [0u8; 16384];
+             let n = match self.stream.read(&mut chunk) {
+@@ -400,20 +438,29 @@ impl ConnWriter {
+     }
+     /// Send one packet body (VarInt id + payload).
+     pub fn send(&mut self, body: &[u8]) -> Result<()> {
+-        self.send_contents(&frame::contents(body, self.threshold)?)
++        frame::encode_into(body, self.threshold, &mut self.scratch)?;
++        if let Some(c) = &mut self.encrypt {
++            c.encrypt(&mut self.scratch);
++        }
++        self.stream.write_all(&self.scratch)?;
++        self.counters.sent.fetch_add(1, Ordering::Relaxed);
++        self.counters
++            .bytes_out
++            .fetch_add(self.scratch.len() as i64, Ordering::Relaxed);
++        Ok(())
+     }
+     /// Send a frame whose contents [`frame::contents`] made with this
+     /// writer's threshold.
+     pub fn send_contents(&mut self, contents: &[u8]) -> Result<()> {
+-        let mut framed = frame::prefixed(contents);
++        frame::prefixed_into(contents, &mut self.scratch);
+         if let Some(c) = &mut self.encrypt {
+-            c.encrypt(&mut framed);
++            c.encrypt(&mut self.scratch);
+         }
+-        self.stream.write_all(&framed)?;
++        self.stream.write_all(&self.scratch)?;
+         self.counters.sent.fetch_add(1, Ordering::Relaxed);
+         self.counters
+             .bytes_out
+-            .fetch_add(framed.len() as i64, Ordering::Relaxed);
++            .fetch_add(self.scratch.len() as i64, Ordering::Relaxed);
+         Ok(())
+     }
+     pub fn shutdown(&self) {

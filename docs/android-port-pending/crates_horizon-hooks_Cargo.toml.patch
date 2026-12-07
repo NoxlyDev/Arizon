@@ -1,0 +1,16 @@
+diff --git a/crates/horizon-hooks/Cargo.toml b/crates/horizon-hooks/Cargo.toml
+new file mode 100644
+index 0000000000..d7f094c3a1
+--- /dev/null
++++ b/crates/horizon-hooks/Cargo.toml
+@@ -0,0 +1,10 @@
++[package]
++name = "horizon-hooks"
++version = "0.1.0"
++edition.workspace = true
++license.workspace = true
++rust-version.workspace = true
++description = "The game's extension points for crates above the engine: hooks and the platform registries (docs/layers.md)"
++
++[lints]
++workspace = true

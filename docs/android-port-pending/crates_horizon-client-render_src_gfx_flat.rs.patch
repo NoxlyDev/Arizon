@@ -1,0 +1,172 @@
+diff --git a/crates/horizon-client-render/src/gfx/flat.rs b/crates/horizon-client-render/src/gfx/flat.rs
+index 1882336796..5cb6ac4156 100644
+--- a/crates/horizon-client-render/src/gfx/flat.rs
++++ b/crates/horizon-client-render/src/gfx/flat.rs
+@@ -95,6 +95,9 @@ pub struct Flat {
+     /// Segments of `range_data` by index source: (source, first range,
+     /// ranges).
+     segments: Vec<(Source, u64, u64)>,
++    /// Reusable scratch for `add` block-id uploads and `prepare` compute bind groups.
++    id_scratch: Vec<u32>,
++    segment_groups: Vec<(wgpu::BindGroup, u32)>,
+     empty: wgpu::Buffer,
+     /// This frame's draw calls: solid ones (phase 1's, then phase 2's when
+     /// culling), then translucent ones.
+@@ -117,7 +120,13 @@ pub struct Flat {
+ /// (9,300 draws) the CPU saves 1.3 ms. The bar was 4,096 draws when they
+ /// were 2.2 to 2.5 per section; a section's draw count now depends on the
+ /// sides it shows the eye (`mesher::Sides`), so it counts sections.
+-pub const MIN_SECTIONS: usize = 1600;
++// Android's explicit Vulkan batching path also benefits at medium distances;
++// small views keep the ordinary draw path. Desktop retains its measured bar.
++pub const MIN_SECTIONS: usize = if cfg!(target_os = "android") {
++    512
++} else {
++    1600
++};
+ 
+ /// Whether flat draws exist: vertex shaders can read storage buffers large
+ /// enough for an index page. A shader pack's terrain draws flat wherever they
+@@ -125,12 +134,28 @@ pub const MIN_SECTIONS: usize = 1600;
+ /// frames without one draw flat only where `for_vanilla` says.
+ /// `HORIZON_FLAT_DRAWS=1` draws every frame flat, `0` none.
+ pub fn wanted(adapter: &wgpu::Adapter, device: &wgpu::Device) -> bool {
+-    std::env::var("HORIZON_FLAT_DRAWS").as_deref() != Ok("0") && supported(adapter, device)
++    if !cfg!(target_os = "android") {
++        return std::env::var("HORIZON_FLAT_DRAWS").as_deref() != Ok("0")
++            && supported(adapter, device);
++    }
++    match std::env::var("HORIZON_FLAT_DRAWS").as_deref() {
++        Ok("0") => return false,
++        Ok("1") => return supported(adapter, device),
++        _ => {}
++    }
++    let info = adapter.get_info();
++    (info.backend == wgpu::Backend::Metal
++        || is_broken_intel_vulkan(&info)
++        || (cfg!(target_os = "android")
++            && info.backend == wgpu::Backend::Vulkan
++            && std::env::var("HORIZON_FLAT_DRAWS").as_deref() == Ok("1")))
++        && supported(adapter, device)
+ }
+ 
+ /// Whether frames without a shader pack's terrain draw flat: where the backend
+ /// emulates multi-draw (Metal, past `MIN_SECTIONS`), on Intel Gen11/Gen12's Vulkan
+-/// driver, or with `HORIZON_FLAT_DRAWS=1`. Elsewhere per-section draws stay.
++/// driver, or with `HORIZON_FLAT_DRAWS=1`. On Android Vulkan, direct per-page
++/// batched draws are preserved by default to prevent chunk displacement.
+ pub fn for_vanilla(info: &wgpu::AdapterInfo) -> bool {
+     std::env::var("HORIZON_FLAT_DRAWS").as_deref() == Ok("1")
+         || info.backend == wgpu::Backend::Metal
+@@ -172,7 +197,8 @@ fn supported(adapter: &wgpu::Adapter, device: &wgpu::Device) -> bool {
+     let limits = device.limits();
+     flags.contains(wgpu::DownlevelFlags::VERTEX_STORAGE | wgpu::DownlevelFlags::COMPUTE_SHADERS)
+         && limits.max_storage_buffers_per_shader_stage >= 3
+-        && limits.max_storage_buffer_binding_size >= super::arena::PAGE_BYTES
++        && limits.max_storage_buffer_binding_size
++            >= wgpu::Limits::default().max_storage_buffer_binding_size
+ }
+ 
+ fn storage(binding: u32, stage: wgpu::ShaderStages, read_only: bool) -> wgpu::BindGroupLayoutEntry {
+@@ -402,6 +428,8 @@ impl Flat {
+             range_capacity: 1,
+             range_data: Vec::new(),
+             segments: Vec::new(),
++            id_scratch: Vec::new(),
++            segment_groups: Vec::new(),
+             empty: buffer(device, "No sorted indices", 16, storage_usage),
+             calls: Vec::new(),
+             phase1_calls: 0,
+@@ -441,12 +469,14 @@ impl Flat {
+             group: None,
+         });
+         let first = start / GRAIN;
+-        let ids = vec![id; vertices.div_ceil(GRAIN) as usize];
++        let blocks = vertices.div_ceil(GRAIN) as usize;
++        self.id_scratch.clear();
++        self.id_scratch.resize(blocks, id);
+         uploads.buffer(
+             encoder,
+             &table.blocks,
+             first * 4,
+-            bytemuck::cast_slice(&ids),
++            bytemuck::cast_slice(&self.id_scratch),
+         );
+         id
+     }
+@@ -636,46 +666,44 @@ impl Flat {
+             });
+             self.phase2_group = Some((group, count as u32));
+         }
+-        let groups: Vec<(wgpu::BindGroup, u32)> = self
+-            .segments
+-            .iter()
+-            .filter_map(|&(source, first, count)| {
+-                let sorted = match source {
+-                    Source::Quads => None,
+-                    Source::Seen => return None,
+-                    Source::Sorted(page) => Some(sorted_page(page)),
+-                };
+-                let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+-                    label: Some("Flatten section draws"),
+-                    layout: &self.compute_layout,
+-                    entries: &[
+-                        wgpu::BindGroupEntry {
+-                            binding: 0,
+-                            resource: ranges_at(first, count),
+-                        },
+-                        wgpu::BindGroupEntry {
+-                            binding: 1,
+-                            resource: sorted.as_ref().unwrap_or(&self.empty).as_entire_binding(),
+-                        },
+-                        wgpu::BindGroupEntry {
+-                            binding: 2,
+-                            resource: self.indices.as_entire_binding(),
+-                        },
+-                    ],
+-                });
+-                Some((group, count as u32))
+-            })
+-            .collect();
++        self.segment_groups.clear();
++        for &(source, first, count) in &self.segments {
++            let sorted = match source {
++                Source::Quads => None,
++                Source::Seen => continue,
++                Source::Sorted(page) => Some(sorted_page(page)),
++            };
++            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
++                label: Some("Flatten section draws"),
++                layout: &self.compute_layout,
++                entries: &[
++                    wgpu::BindGroupEntry {
++                        binding: 0,
++                        resource: ranges_at(first, count),
++                    },
++                    wgpu::BindGroupEntry {
++                        binding: 1,
++                        resource: sorted.as_ref().unwrap_or(&self.empty).as_entire_binding(),
++                    },
++                    wgpu::BindGroupEntry {
++                        binding: 2,
++                        resource: self.indices.as_entire_binding(),
++                    },
++                ],
++            });
++            self.segment_groups.push((group, count as u32));
++        }
+         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+             label: Some("Flatten section draws"),
+             timestamp_writes: None,
+         });
+         pass.set_pipeline(&self.flatten);
+-        for (group, count) in &groups {
++        for (group, count) in &self.segment_groups {
+             pass.set_bind_group(0, group, &[]);
+             pass.dispatch_workgroups((*count).min(GROUP_LIMIT), count.div_ceil(GROUP_LIMIT), 1);
+         }
+         drop(pass);
++        self.segment_groups.clear();
+         for page in self.calls.iter().map(|c| c.page) {
+             let table = self.pages[page as usize]
+                 .as_mut()

@@ -1,0 +1,23 @@
+diff --git a/crates/horizon-mod-api-gen/dispatch-tests/Cargo.toml b/crates/horizon-mod-api-gen/dispatch-tests/Cargo.toml
+new file mode 100644
+index 0000000000..b4dd102c65
+--- /dev/null
++++ b/crates/horizon-mod-api-gen/dispatch-tests/Cargo.toml
+@@ -0,0 +1,17 @@
++[package]
++name = "horizon-mod-api-gen-tests"
++version = "0.1.0"
++edition.workspace = true
++rust-version.workspace = true
++license.workspace = true
++publish = false
++description = "Generated mod API dispatch contract tests"
++
++[dependencies]
++serde_json = "1"
++
++[build-dependencies]
++horizon-mod-api-gen = { path = ".." }
++
++[lints]
++workspace = true

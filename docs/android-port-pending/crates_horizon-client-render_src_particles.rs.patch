@@ -1,0 +1,375 @@
+diff --git a/crates/horizon-client-render/src/particles.rs b/crates/horizon-client-render/src/particles.rs
+index fc4a08fb2e..8f3733da08 100644
+--- a/crates/horizon-client-render/src/particles.rs
++++ b/crates/horizon-client-render/src/particles.rs
+@@ -4102,10 +4102,118 @@ impl ParticleEngine {
+         partial: f32,
+         light_at: &dyn Fn([i32; 3]) -> u8,
+         out: &mut Vec<Vertex>,
++    ) {
++        self.render_frustum(camera, yaw, pitch, partial, None, light_at, out);
++    }
++
++    /// Camera-facing quads culled against the active 6-plane view [`crate::gfx::Frustum`]
++    /// (falling back to near-plane culling when `frustum` is `None`).
++    #[allow(clippy::too_many_arguments)]
++    pub fn render_frustum(
++        &self,
++        camera: DVec3,
++        yaw: f32,
++        pitch: f32,
++        partial: f32,
++        frustum: Option<&crate::gfx::Frustum>,
++        light_at: &dyn Fn([i32; 3]) -> u8,
++        out: &mut Vec<Vertex>,
++    ) {
++        self.render_culled(
++            camera,
++            yaw,
++            pitch,
++            partial,
++            |center, size, world_tilted, forward| match frustum {
++                Some(f) => {
++                    let r = if world_tilted {
++                        size * 2.0 + 0.5
++                    } else {
++                        size * std::f32::consts::SQRT_2
++                    };
++                    let half = FVec3::splat(r);
++                    f.intersects(center - half, center + half)
++                }
++                None => {
++                    let min_depth = if world_tilted {
++                        -(size * 2.0 + 0.5)
++                    } else {
++                        -0.05
++                    };
++                    center.dot(forward) >= min_depth
++                }
++            },
++            light_at,
++            out,
++        );
++    }
++
++    /// Camera-facing quads culled against 6 inward-pointing camera-relative frustum planes
++    /// (`p[0]*x + p[1]*y + p[2]*z + p[3] >= 0` inside).
++    #[allow(clippy::too_many_arguments)]
++    pub fn render_with_planes(
++        &self,
++        camera: DVec3,
++        yaw: f32,
++        pitch: f32,
++        partial: f32,
++        planes: Option<&[[f32; 4]; 6]>,
++        light_at: &dyn Fn([i32; 3]) -> u8,
++        out: &mut Vec<Vertex>,
++    ) {
++        self.render_culled(
++            camera,
++            yaw,
++            pitch,
++            partial,
++            |center, size, world_tilted, forward| match planes {
++                Some(planes) => {
++                    let r = if world_tilted {
++                        size * 2.0 + 0.5
++                    } else {
++                        size * std::f32::consts::SQRT_2
++                    };
++                    let min = center - FVec3::splat(r);
++                    let max = center + FVec3::splat(r);
++                    !planes.iter().any(|p| {
++                        let vx = if p[0] >= 0.0 { max.x } else { min.x };
++                        let vy = if p[1] >= 0.0 { max.y } else { min.y };
++                        let vz = if p[2] >= 0.0 { max.z } else { min.z };
++                        p[0] * vx + p[1] * vy + p[2] * vz + p[3] < 0.0
++                    })
++                }
++                None => {
++                    let min_depth = if world_tilted {
++                        -(size * 2.0 + 0.5)
++                    } else {
++                        -0.05
++                    };
++                    center.dot(forward) >= min_depth
++                }
++            },
++            light_at,
++            out,
++        );
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    fn render_culled(
++        &self,
++        camera: DVec3,
++        yaw: f32,
++        pitch: f32,
++        partial: f32,
++        visible: impl Fn(FVec3, f32, bool, FVec3) -> bool,
++        light_at: &dyn Fn([i32; 3]) -> u8,
++        out: &mut Vec<Vertex>,
+     ) {
+         // Camera.setRotation: rotationYXZ(PI - yRot, -xRot, 0).
+         let base = Quat::from_rotation_y(std::f32::consts::PI - yaw.to_radians())
+             * Quat::from_rotation_x(-pitch.to_radians());
++        let forward = base * FVec3::NEG_Z;
++        let base_right = base * FVec3::X;
++        let base_up = base * FVec3::Y;
++        let a = f64::from(partial);
+         for p in &self.particles {
+             if p.no_render {
+                 continue;
+@@ -4117,6 +4225,25 @@ impl ParticleEngine {
+             {
+                 continue;
+             }
++            if let Behaviour::Shriek { delay } = p.behaviour
++                && delay > 0
++            {
++                continue;
++            }
++            let pos = DVec3::new(
++                p.previous[0] + (p.position[0] - p.previous[0]) * a,
++                p.previous[1] + (p.position[1] - p.previous[1]) * a,
++                p.previous[2] + (p.position[2] - p.previous[2]) * a,
++            ) - camera;
++            let center = pos.as_vec3();
++            let size = p.quad_size(partial);
++            let world_tilted = matches!(
++                p.behaviour,
++                Behaviour::Shriek { .. } | Behaviour::Vibration { .. }
++            );
++            if !visible(center, size, world_tilted, forward) {
++                continue;
++            }
+             // `SubmitNodeCollection.submitQuadParticleGroup`: the translucent
+             // layer draws after translucent terrain, so a crumb of stained
+             // glass cannot hide the glass behind it (`getLayer`).
+@@ -4131,19 +4258,6 @@ impl ParticleEngine {
+                 },
+             };
+             let Some(r) = rect else { continue };
+-            let a = f64::from(partial);
+-            let pos = DVec3::new(
+-                p.previous[0] + (p.position[0] - p.previous[0]) * a,
+-                p.previous[1] + (p.position[1] - p.previous[1]) * a,
+-                p.previous[2] + (p.position[2] - p.previous[2]) * a,
+-            ) - camera;
+-            let center = pos.as_vec3();
+-            let rotation = if p.roll != 0.0 {
+-                base * Quat::from_rotation_z(p.o_roll + (p.roll - p.o_roll) * partial)
+-            } else {
+-                base
+-            };
+-            let size = p.quad_size(partial);
+             let mut alpha = p.rgba[3];
+             // OverlayParticle.extract: the flash fades as it pulses.
+             if p.ty == ParticleType::Flash {
+@@ -4152,16 +4266,13 @@ impl ParticleEngine {
+             if let Behaviour::FlyTowards { alpha: la, .. } = p.behaviour {
+                 alpha = lifetime_alpha(la, p.age, p.lifetime, partial);
+             }
+-            let mut rotations = [Some(rotation), None];
+             let mut rgb = [p.rgba[0], p.rgba[1], p.rgba[2]];
++            let mut tilted_rotations: [Option<Quat>; 2] = [None, None];
+             match p.behaviour {
+                 // ShriekParticle.extract: two tilted quads, fading out.
+-                Behaviour::Shriek { delay } => {
+-                    if delay > 0 {
+-                        continue;
+-                    }
++                Behaviour::Shriek { .. } => {
+                     alpha = 1.0 - ((p.age as f32 + partial) / p.lifetime as f32).clamp(0.0, 1.0);
+-                    rotations = [
++                    tilted_rotations = [
+                         Some(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_3)),
+                         Some(Quat::from_euler(
+                             glam::EulerRot::YXZ,
+@@ -4184,7 +4295,7 @@ impl ParticleEngine {
+                     let lerped_rot = rot_o + (rot - rot_o) * partial;
+                     let lerped_pitch =
+                         pitch_o + (pitch - pitch_o) * partial + std::f32::consts::FRAC_PI_2;
+-                    rotations = [
++                    tilted_rotations = [
+                         Some(
+                             Quat::from_rotation_y(lerped_rot)
+                                 * Quat::from_rotation_x(-lerped_pitch)
+@@ -4221,29 +4332,42 @@ impl ParticleEngine {
+                 r.u0 + du * p.uv[2],
+                 r.v0 + dv * p.uv[3],
+             );
+-            for rotation in rotations.into_iter().flatten() {
+-                for (n, uv) in [
+-                    ((1.0, -1.0), [u1, v1]),
+-                    ((1.0, 1.0), [u1, v0]),
+-                    ((-1.0, 1.0), [u0, v0]),
+-                    ((-1.0, -1.0), [u0, v1]),
+-                ] {
+-                    let v = center + rotation * FVec3::new(n.0, n.1, 0.0) * size;
++            let packed_layer = if layer {
++                crate::gfx::TRANSLUCENT_PARTICLE_OVERLAY
++            } else {
++                0
++            } | u32::from(hdr_tier(p.ty)) << 16;
++            let emit_quad = |out: &mut Vec<Vertex>, rx: FVec3, ry: FVec3| {
++                let corners = [
++                    (center + rx - ry, [u1, v1]),
++                    (center + rx + ry, [u1, v0]),
++                    (center - rx + ry, [u0, v0]),
++                    (center - rx - ry, [u0, v1]),
++                ];
++                for (v, uv) in corners {
+                     out.push(Vertex {
+                         normal: [0; 4],
+                         pos: v.to_array(),
+                         uv,
+-                        layer: if layer {
+-                            crate::gfx::TRANSLUCENT_PARTICLE_OVERLAY
+-                        } else {
+-                            0
+-                        } | u32::from(hdr_tier(p.ty)) << 16,
++                        layer: packed_layer,
+                         color,
+                         light,
+ 
+                         glint_uv: [0.0, 0.0],
+                     });
+                 }
++            };
++            if world_tilted {
++                for rotation in tilted_rotations.into_iter().flatten() {
++                    emit_quad(out, rotation * FVec3::X * size, rotation * FVec3::Y * size);
++                }
++            } else if p.roll != 0.0 {
++                let (s, c) = (p.o_roll + (p.roll - p.o_roll) * partial).sin_cos();
++                let rx = (base_right * c + base_up * s) * size;
++                let ry = (base_up * c - base_right * s) * size;
++                emit_quad(out, rx, ry);
++            } else {
++                emit_quad(out, base_right * size, base_up * size);
+             }
+         }
+     }
+@@ -4561,4 +4685,120 @@ mod tests {
+         assert_eq!(lifetime_alpha(a, 0, 40, 0.0), 0.0);
+         assert!((lifetime_alpha(a, 40, 40, 0.0) - 0.6).abs() < 1e-6);
+     }
++
++    #[test]
++    fn render_culls_behind_camera_and_matches_rolled_billboard_basis() {
++        let mut atlas = HashMap::new();
++        atlas.insert(
++            "particle/flame".to_owned(),
++            Rect {
++                u0: 0.0,
++                v0: 0.0,
++                u1: 1.0,
++                v1: 1.0,
++                w: 8,
++                h: 8,
++            },
++        );
++        let mut particles = ParticleEngine::new(Path::new(""), &atlas, &HashSet::new());
++        let mut front = Particle::blank(ParticleType::Flame, [0.0, 64.0, 5.0]);
++        front.sprite = Sprite::Named("particle/flame".to_owned());
++        front.size = 0.5;
++        front.o_roll = 0.25;
++        front.roll = 0.75;
++        let mut behind = Particle::blank(ParticleType::Flame, [0.0, 64.0, -5.0]);
++        behind.sprite = Sprite::Named("particle/flame".to_owned());
++        behind.size = 0.5;
++        particles.particles.push(front);
++        particles.particles.push(behind);
++
++        let light_calls = std::cell::Cell::new(0usize);
++        let mut out = Vec::new();
++        // yaw=0, pitch=0 faces +Z, so z=+5 is in front and z=-5 is behind.
++        particles.render(
++            DVec3::new(0.0, 64.0, 0.0),
++            0.0,
++            0.0,
++            0.5,
++            &|_| {
++                light_calls.set(light_calls.get() + 1);
++                0xFF
++            },
++            &mut out,
++        );
++        assert_eq!(out.len(), 4, "only the front particle should emit 4 vertices");
++        assert_eq!(light_calls.get(), 1, "culled particle must not query world light");
++
++        let base = Quat::from_rotation_y(std::f32::consts::PI);
++        let rot = base * Quat::from_rotation_z(0.5);
++        let center = FVec3::new(0.0, 0.0, 5.0);
++        let size = particles.particles[0].quad_size(0.5);
++        for (v, n) in out
++            .iter()
++            .zip([(1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0)])
++        {
++            let expected = center + rot * FVec3::new(n.0, n.1, 0.0) * size;
++            for axis in 0..3 {
++                assert!((v.pos[axis] - expected[axis]).abs() < 1e-5);
++            }
++        }
++    }
++
++    #[test]
++    fn render_with_planes_culls_side_top_bottom_near_and_far_particles() {
++        let mut atlas = HashMap::new();
++        atlas.insert(
++            "particle/flame".to_owned(),
++            Rect {
++                u0: 0.0,
++                v0: 0.0,
++                u1: 1.0,
++                v1: 1.0,
++                w: 8,
++                h: 8,
++            },
++        );
++        let mut particles = ParticleEngine::new(Path::new(""), &atlas, &HashSet::new());
++        // Camera at (0, 64, 0) looking +Z; 6-plane box frustum:
++        // x in [-4, 4], y in [-4, 4], z in [1, 20].
++        let planes: [[f32; 4]; 6] = [
++            [1.0, 0.0, 0.0, 4.0],   // left:   x >= -4
++            [-1.0, 0.0, 0.0, 4.0],  // right:  x <=  4
++            [0.0, 1.0, 0.0, 4.0],   // bottom: y >= -4
++            [0.0, -1.0, 0.0, 4.0],  // top:    y <=  4
++            [0.0, 0.0, 1.0, -1.0],  // near:   z >=  1
++            [0.0, 0.0, -1.0, 20.0], // far:    z <= 20
++        ];
++        for pos in [
++            [0.0, 64.0, 10.0],  // inside -> kept
++            [4.2, 64.0, 10.0],  // straddling right plane (size 0.5 -> radius ~0.707) -> kept
++            [-10.0, 64.0, 10.0], // outside left -> culled
++            [10.0, 64.0, 10.0],  // outside right -> culled
++            [0.0, 74.0, 10.0],   // outside top -> culled
++            [0.0, 54.0, 10.0],   // outside bottom -> culled
++            [0.0, 64.0, -5.0],   // behind near -> culled
++            [0.0, 64.0, 30.0],   // beyond far -> culled
++        ] {
++            let mut p = Particle::blank(ParticleType::Flame, pos);
++            p.sprite = Sprite::Named("particle/flame".to_owned());
++            p.size = 0.5;
++            particles.particles.push(p);
++        }
++        let light_calls = std::cell::Cell::new(0usize);
++        let mut out = Vec::new();
++        particles.render_with_planes(
++            DVec3::new(0.0, 64.0, 0.0),
++            0.0,
++            0.0,
++            0.0,
++            Some(&planes),
++            &|_| {
++                light_calls.set(light_calls.get() + 1);
++                0xFF
++            },
++            &mut out,
++        );
++        assert_eq!(out.len(), 8, "only the 2 visible particles should emit 8 vertices");
++        assert_eq!(light_calls.get(), 2, "culled off-screen particles must not query light");
++    }
+ }

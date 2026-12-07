@@ -1,0 +1,106 @@
+diff --git a/crates/horizon-world/src/worldgen/terrain.rs b/crates/horizon-world/src/worldgen/terrain.rs
+index bae816d481..67dba1e76f 100644
+--- a/crates/horizon-world/src/worldgen/terrain.rs
++++ b/crates/horizon-world/src/worldgen/terrain.rs
+@@ -342,16 +342,18 @@ impl<'r, B: TerrainBlockStates> TerrainChunk<'r, B> {
+             return Ok(state);
+         }
+         let previous = self.set_block_raw(x, y, z, state)?;
+-        let mut missing = Vec::new();
++        let mut missing = [HeightmapType::WorldSurfaceWg; 6];
++        let mut missing_len = 0usize;
+         for &kind in self.stage.heightmaps() {
+             if self.heightmap(kind).is_some() {
+                 self.update_heightmap(kind, x & 15, y, z & 15, state)?;
+             } else {
+-                missing.push(kind);
++                missing[missing_len] = kind;
++                missing_len += 1;
+             }
+         }
+-        if !missing.is_empty() {
+-            self.prime_heightmaps(&missing)?;
++        if missing_len > 0 {
++            self.prime_heightmaps(&missing[..missing_len])?;
+         }
+         Ok(previous)
+     }
+@@ -532,30 +534,58 @@ impl<'r, B: TerrainBlockStates> TerrainChunk<'r, B> {
+             .update(&self.blocks, x, y, z, state)?)
+     }
+     pub fn prime_heightmaps(&mut self, kinds: &[HeightmapType]) -> Result<(), TerrainError> {
+-        let mut order = Vec::new();
++        let mut order = [usize::MAX; 6];
++        let mut order_len = 0usize;
+         for &kind in kinds {
+             self.ensure_heightmap(kind);
+-            if !order.contains(&(kind as usize)) {
+-                order.push(kind as usize);
++            let idx = kind as usize;
++            if !order[..order_len].contains(&idx) {
++                order[order_len] = idx;
++                order_len += 1;
+             }
+         }
+-        // Split references preserve the supplied set's iteration order.
+-        let mut maps: Vec<_> = self
+-            .heightmaps
+-            .iter_mut()
+-            .enumerate()
+-            .filter_map(|(i, map)| {
+-                order
+-                    .iter()
+-                    .position(|&key| key == i)
+-                    .map(|position| (position, map.as_mut().unwrap()))
+-            })
+-            .collect();
+-        maps.sort_by_key(|(position, _)| *position);
+-        Heightmap::prime(
+-            &self.blocks,
+-            &mut maps.into_iter().map(|(_, map)| map).collect::<Vec<_>>(),
+-        )?;
++        if order_len == 0 {
++            return Ok(());
++        }
++        // Split references preserve the supplied set's iteration order with zero heap allocations.
++        let mut slots: [Option<&mut Heightmap>; 6] = [None, None, None, None, None, None];
++        for (i, map) in self.heightmaps.iter_mut().enumerate() {
++            if let Some(pos) = order[..order_len].iter().position(|&key| key == i) {
++                slots[pos] = map.as_mut();
++            }
++        }
++        let [s0, s1, s2, s3, s4, s5] = slots;
++        match order_len {
++            1 => Heightmap::prime(&self.blocks, &mut [s0.unwrap()])?,
++            2 => Heightmap::prime(&self.blocks, &mut [s0.unwrap(), s1.unwrap()])?,
++            3 => Heightmap::prime(&self.blocks, &mut [s0.unwrap(), s1.unwrap(), s2.unwrap()])?,
++            4 => Heightmap::prime(
++                &self.blocks,
++                &mut [s0.unwrap(), s1.unwrap(), s2.unwrap(), s3.unwrap()],
++            )?,
++            5 => Heightmap::prime(
++                &self.blocks,
++                &mut [
++                    s0.unwrap(),
++                    s1.unwrap(),
++                    s2.unwrap(),
++                    s3.unwrap(),
++                    s4.unwrap(),
++                ],
++            )?,
++            6 => Heightmap::prime(
++                &self.blocks,
++                &mut [
++                    s0.unwrap(),
++                    s1.unwrap(),
++                    s2.unwrap(),
++                    s3.unwrap(),
++                    s4.unwrap(),
++                    s5.unwrap(),
++                ],
++            )?,
++            _ => unreachable!("at most 6 HeightmapType variants"),
++        }
+         Ok(())
+     }
+     /// Before replaying a saved chunk's `PostProcessing` lists.

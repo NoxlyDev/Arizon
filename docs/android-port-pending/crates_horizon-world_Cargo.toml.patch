@@ -1,0 +1,12 @@
+diff --git a/crates/horizon-world/Cargo.toml b/crates/horizon-world/Cargo.toml
+index 89f82bbe24..0eb0442297 100644
+--- a/crates/horizon-world/Cargo.toml
++++ b/crates/horizon-world/Cargo.toml
+@@ -8,6 +8,7 @@ description = "Horizon vanilla world data, NBT, regions and chunk storage"
+ 
+ [dependencies]
+ libm = "=0.2.16"
++log = "0.4"
+ serde_json = { version = "1.0.151", features = ["raw_value"] }
+ serde = { version = "1", features = ["derive"] }
+ sha2 = "0.10"

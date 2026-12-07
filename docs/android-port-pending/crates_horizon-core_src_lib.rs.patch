@@ -1,0 +1,14 @@
+diff --git a/crates/horizon-core/src/lib.rs b/crates/horizon-core/src/lib.rs
+index bd3795f9f3..f04ec21cf7 100644
+--- a/crates/horizon-core/src/lib.rs
++++ b/crates/horizon-core/src/lib.rs
+@@ -13,7 +13,9 @@ pub mod jmath;
+ pub mod no_ai;
+ pub mod noise;
+ pub mod paletted;
++pub mod player_texture;
+ pub mod position;
++pub mod prepared_files;
+ pub mod random;
+ pub mod storage;
+ pub mod text;

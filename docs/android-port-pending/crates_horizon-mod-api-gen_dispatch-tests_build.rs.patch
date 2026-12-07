@@ -1,0 +1,13 @@
+diff --git a/crates/horizon-mod-api-gen/dispatch-tests/build.rs b/crates/horizon-mod-api-gen/dispatch-tests/build.rs
+new file mode 100644
+index 0000000000..22c4073f64
+--- /dev/null
++++ b/crates/horizon-mod-api-gen/dispatch-tests/build.rs
+@@ -0,0 +1,7 @@
++fn main() {
++    let root =
++        std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../../..");
++    let out_dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
++    horizon_mod_api_gen::generate_test_hooks(&root, &out_dir)
++        .expect("generating dispatch test fixture");
++}

@@ -1,0 +1,18 @@
+diff --git a/crates/horizon-protocol/src/lib.rs b/crates/horizon-protocol/src/lib.rs
+index 2911f96816..c5a26eafbc 100644
+--- a/crates/horizon-protocol/src/lib.rs
++++ b/crates/horizon-protocol/src/lib.rs
+@@ -16,6 +16,7 @@ pub mod packets;
+ pub mod quiet;
+ pub mod registry;
+ mod resolver;
++pub use resolver::dns::install_system_srv_lookup;
+ pub use resolver::server_redirect;
+ pub mod rsa;
+ pub mod secure_chat;
+@@ -81,3 +82,5 @@ impl From<std::io::Error> for Error {
+     }
+ }
+ pub type Result<T> = std::result::Result<T, Error>;
++
++pub mod mod_list;

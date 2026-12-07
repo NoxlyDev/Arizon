@@ -1,0 +1,185 @@
+diff --git a/crates/horizon-client-render/src/mod_list.rs b/crates/horizon-client-render/src/mod_list.rs
+index 020f1f4888..73021cdf44 100644
+--- a/crates/horizon-client-render/src/mod_list.rs
++++ b/crates/horizon-client-render/src/mod_list.rs
+@@ -7,16 +7,73 @@ use std::{
+     collections::{BTreeMap, BTreeSet},
+     fs,
+     path::Path,
++    sync::{Mutex, OnceLock},
+ };
+ 
+ pub const FILE: &str = "horizon-mods.txt";
++
++static LIVE_MOD_STATE: OnceLock<Mutex<(BTreeSet<String>, BTreeSet<String>)>> = OnceLock::new();
++
++fn live_state() -> &'static Mutex<(BTreeSet<String>, BTreeSet<String>)> {
++    LIVE_MOD_STATE.get_or_init(|| Mutex::new((BTreeSet::new(), BTreeSet::new())))
++}
++
++/// Updates the process-wide live mod enable/disable sets so both the Client Window thread
++/// and the Singleplayer Integrated Server thread observe mod toggles immediately.
++pub fn sync_live_state(enabled: &BTreeSet<String>, disabled: &BTreeSet<String>) {
++    if let Ok(mut guard) = live_state().lock() {
++        guard.0 = enabled.clone();
++        guard.1 = disabled.clone();
++    }
++}
++
++/// Checks if `mod_id` has an authoritative live state (`Some(true)` = disabled, `Some(false)` = enabled).
++pub fn is_live_disabled(mod_id: &str) -> Option<bool> {
++    let guard = live_state().lock().ok()?;
++    if guard.0.contains(mod_id) {
++        Some(false)
++    } else if guard.1.contains(mod_id) {
++        Some(true)
++    } else {
++        None
++    }
++}
++
++/// Fixed native modules compiled into Android APKs, all opt-in.
++pub const ANDROID_BUNDLED: [(&str, &str, &str); 4] = [
++    (
++        "zoom",
++        "Zoom",
++        "Hold Z to zoom; configurable in Options > Mods",
++    ),
++    (
++        "minimap",
++        "Minimap",
++        "A configurable map in the screen corner",
++    ),
++    (
++        "recipes",
++        "Recipes",
++        "Item recipes and uses beside the inventory",
++    ),
++    (
++        "smartf3",
++        "SmartF3",
++        "Configurable modules for the F3 debug screen",
++    ),
++];
++
+ /// The folder holding `.hmod` files, beside `options.txt`.
+ pub const DIR: &str = "horizon-mods";
+-/// Where the launcher installs native mods (`<id>.hnmod`), beside [`DIR`]. They run only in a
++/// Where the launcher installs native mods (`<id>.hmod`), beside [`DIR`]. They run only in a
+ /// game the launcher built with them.
+ pub const NATIVE_DIR: &str = "horizon-native-mods";
+ /// Why a native mod installed in [`NATIVE_DIR`] doesn't run in this game.
++#[cfg(not(target_os = "android"))]
+ pub const NOT_BUILT: &str = "Installed, not built into this game: build the game with it in the launcher (Settings > Native mods), then play the instance that build is in.";
++#[cfg(target_os = "android")]
++pub const NOT_BUILT: &str =
++    "Installed, not in this game yet: Compile builds the game with it on Horizon's build server.";
+ 
+ #[derive(Clone, Debug, Default, PartialEq)]
+ pub struct ModList {
+@@ -41,8 +98,11 @@ pub struct Installed {
+     pub description: String,
+     /// Why it is not running, when it failed.
+     pub problem: Option<String>,
+-    /// Loaded with `--dev-mod`: always on.
++    /// Loaded with `--dev-mod`: always on, reloaded when rebuilt.
+     pub dev: bool,
++    /// The running mod set a page of widgets (capability `ui`): its row
++    /// gains a Settings button.
++    pub has_settings: bool,
+     /// A native mod (`game/native_hooks.rs`): built into the game, on until
+     /// the player turns it off, and its settings page.
+     pub native: Option<NativePage>,
+@@ -59,20 +119,39 @@ pub struct NativePage {
+ 
+ impl ModList {
+     pub fn load(dir: &Path) -> Self {
+-        fs::read_to_string(dir.join(FILE))
+-            .map(|t| Self::parse(&t))
+-            .unwrap_or_default()
++        let loaded = Self::parse(&fs::read_to_string(dir.join(FILE)).unwrap_or_default());
++        sync_live_state(&loaded.enabled, &loaded.disabled);
++        loaded
+     }
+     pub fn parse(text: &str) -> Self {
+-        let ids = |value: &str| -> BTreeSet<String> {
+-            text.lines()
+-                .filter_map(|l| l.split_once(':'))
+-                .filter(|(_, v)| v.trim() == value)
+-                .filter_map(|(k, _)| k.trim().strip_prefix("mod."))
+-                .map(str::to_owned)
+-                .collect()
++        let mut enabled = BTreeSet::new();
++        let mut disabled = BTreeSet::new();
++        for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
++            if let Some((k, v)) = line.split_once(':') {
++                let k = k.trim();
++                let v = v.trim();
++                if let Some(id) = k.strip_prefix("mod.") {
++                    if v == "true" {
++                        enabled.insert(id.to_owned());
++                    } else if v == "false" {
++                        disabled.insert(id.to_owned());
++                    }
++                }
++            } else {
++                let id = line.strip_prefix("mod.").unwrap_or(line);
++                enabled.insert(id.to_owned());
++            }
++        }
++        #[cfg(target_os = "android")]
++        let disabled = {
++            let mut disabled = disabled;
++            for (id, _, _) in ANDROID_BUNDLED {
++                if !enabled.contains(id) {
++                    disabled.insert(id.to_owned());
++                }
++            }
++            disabled
+         };
+-        let (enabled, disabled) = (ids("true"), ids("false"));
+         let mut keys: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+         for (k, v) in text.lines().filter_map(|l| l.split_once(':')) {
+             // Mod ids have no dots; a key's name may.
+@@ -108,6 +187,7 @@ impl ModList {
+         })
+     }
+     pub fn save(&self, dir: &Path) {
++        sync_live_state(&self.enabled, &self.disabled);
+         let path = dir.join(FILE);
+         if self.enabled.is_empty()
+             && self.disabled.is_empty()
+@@ -131,6 +211,17 @@ impl ModList {
+     /// Turns installed mod `i` on or off (a dev mod stays on). A native mod's
+     /// line says `false` when off, so that the launcher's next build leaves
+     /// it out, and `true` when on again.
++    /// Turn the installed mod `id` on (nothing when it isn't installed).
++    pub fn turn_on(&mut self, id: &str) {
++        let Some(m) = self.installed.iter().find(|m| m.id == id && !m.dev) else {
++            return;
++        };
++        if m.native.is_some() {
++            self.disabled.remove(&m.id);
++        }
++        self.enabled.insert(m.id.clone());
++        sync_live_state(&self.enabled, &self.disabled);
++    }
+     pub fn toggle(&mut self, i: usize) {
+         let Some(m) = self.installed.get(i).filter(|m| !m.dev) else {
+             return;
+@@ -145,6 +236,7 @@ impl ModList {
+         } else if !self.enabled.remove(&m.id) {
+             self.enabled.insert(m.id.clone());
+         }
++        sync_live_state(&self.enabled, &self.disabled);
+     }
+ }
+ 
+@@ -180,6 +272,7 @@ mod tests {
+             description: String::new(),
+             problem: None,
+             dev,
++            has_settings: false,
+             native: None,
+         };
+         let mut list = ModList {

@@ -1,0 +1,15 @@
+diff --git a/crates/horizon-client/src/lan/hub.rs b/crates/horizon-client/src/lan/hub.rs
+index 6456fd2d50..33676873d2 100644
+--- a/crates/horizon-client/src/lan/hub.rs
++++ b/crates/horizon-client/src/lan/hub.rs
+@@ -1561,9 +1561,7 @@ impl Hub {
+         if g.left_reason.is_empty() {
+             g.left_reason = reason.to_owned();
+         }
+-        if std::env::var_os("HORIZON_NET_DEBUG").is_some() {
+-            log::info!("[lan] {} left: {reason}", g.name);
+-        }
++        log::info!("[lan] {} left: {reason}", g.name);
+         if !g.placed {
+             return g;
+         }

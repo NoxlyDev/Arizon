@@ -1,0 +1,15 @@
+diff --git a/crates/cargo-horizon-mod/template/native/api.toml b/crates/cargo-horizon-mod/template/native/api.toml
+new file mode 100644
+index 0000000000..0bb415ecea
+--- /dev/null
++++ b/crates/cargo-horizon-mod/template/native/api.toml
+@@ -0,0 +1,9 @@
++[package]
++name = "mod-{id}"
++version = "0.1.0"
++edition = "2024"
++
++[dependencies]
++# The launcher points this at the Horizon source it builds the game from. Any other
++# dependency must be a crate and version in Horizon's Cargo.lock.
++horizon-client = { git = "https://github.com/horizon-rust/horizon"{rev} }

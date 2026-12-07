@@ -1,0 +1,12 @@
+diff --git a/launcher/src/backend.rs b/launcher/src/backend.rs
+index 6ff89dd203..67659607c5 100644
+--- a/launcher/src/backend.rs
++++ b/launcher/src/backend.rs
+@@ -3468,6 +3468,7 @@ mod tests {
+         assert!(!dir.exists());
+         // An owner: Mojang is asked (and the download fails here, without network).
+         let owner = account::Account {
++            provider: Default::default(),
+             uuid: "069a79f444e94726a5befca90e38aaf5".into(),
+             name: "Notch".into(),
+             skin: None,

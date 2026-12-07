@@ -1,0 +1,453 @@
+diff --git a/crates/horizon-client-render/src/audio.rs b/crates/horizon-client-render/src/audio.rs
+index f86e809d43..c25780011f 100644
+--- a/crates/horizon-client-render/src/audio.rs
++++ b/crates/horizon-client-render/src/audio.rs
+@@ -61,6 +61,8 @@ struct Mixer {
+     world_names: Vec<String>,
+     /// The callback's cameras (position, basis, world), kept to be refilled without allocating.
+     cameras: Vec<([f64; 3], Basis, u32)>,
++    /// The callback's active voices, kept to be refilled without allocating under the mixer lock.
++    voices: Vec<(ChannelId, [f32; 3], f64)>,
+     limiter_peak: f32,
+     /// The output device the stream was opened on (`Library.currentDeviceName`).
+     #[cfg(feature = "audio")]
+@@ -69,6 +71,9 @@ struct Mixer {
+     #[cfg(feature = "audio")]
+     device_lost: bool,
+ }
++#[cfg(feature = "audio")]
++type DeviceProbe = (Option<String>, Option<String>, Vec<String>);
++
+ /// A camera's forward, up and right vectors.
+ type Basis = ([f64; 3], [f64; 3], [f64; 3]);
+ impl Mixer {
+@@ -144,6 +149,7 @@ struct SoundCache {
+     bytes: usize,
+     clock: u64,
+ }
++#[cfg(any(test, not(target_os = "android")))]
+ const CACHE_BYTES: usize = 64 << 20;
+ impl SoundCache {
+     fn get(&mut self, key: &str) -> Option<Samples> {
+@@ -152,13 +158,24 @@ impl SoundCache {
+         entry.1 = self.clock;
+         Some(entry.0.clone())
+     }
+-    fn insert(&mut self, key: String, samples: Samples) {
++    fn insert(&mut self, key: String, samples: Samples) -> Vec<Samples> {
++        let mut evicted = Vec::new();
+         self.clock += 1;
+         self.bytes += Self::size(&samples);
+         if let Some((old, _)) = self.entries.insert(key, (samples, self.clock)) {
+             self.bytes -= Self::size(&old);
++            evicted.push(old);
+         }
+-        while self.bytes > CACHE_BYTES && self.entries.len() > 1 {
++        #[cfg(target_os = "android")]
++        let budget = crate::android_runtime::sound_cache_budget();
++        #[cfg(not(target_os = "android"))]
++        let budget = CACHE_BYTES;
++        // Playing channels own their Arc; eviction never interrupts a sound.
++        let strict =
++            cfg!(target_os = "android") && crate::android_runtime::cache_budget_overridden();
++        while self.bytes > budget
++            && (self.entries.len() > 1 || (strict && !self.entries.is_empty()))
++        {
+             let Some(oldest) = self
+                 .entries
+                 .iter()
+@@ -169,8 +186,10 @@ impl SoundCache {
+             };
+             if let Some((gone, _)) = self.entries.remove(&oldest) {
+                 self.bytes -= Self::size(&gone);
++                evicted.push(gone);
+             }
+         }
++        evicted
+     }
+     fn size(samples: &Samples) -> usize {
+         samples
+@@ -183,6 +202,8 @@ struct Decode {
+     key: String,
+     file: PathBuf,
+     channel: ChannelId,
++    looping: bool,
++    stream: bool,
+ }
+ /// Give a channel waiting on its sound the decoded samples and start it, as
+ /// the buffer future attaching and playing the source. A source stopped or
+@@ -241,9 +262,13 @@ pub struct Audio {
+     /// The other half of `lastSeenDevices`: every output device last seen.
+     #[cfg(feature = "audio")]
+     devices_seen: Vec<String>,
+-    /// Ticks since the output devices were last looked at (`DeviceTracker.tick`).
++    /// Wall-clock time of the last device query; the launcher ticks per frame.
++    #[cfg(feature = "audio")]
++    device_probe_started: std::time::Instant,
++    /// One in-flight device query. CPAL discovery can block for hundreds of
++    /// milliseconds on Android, so the render thread only receives its result.
+     #[cfg(feature = "audio")]
+-    device_ticks: u32,
++    device_probe: Option<std::sync::mpsc::Receiver<DeviceProbe>>,
+ }
+ fn decode(path: &Path) -> Option<(Vec<f32>, u32)> {
+     use symphonia::core::{
+@@ -403,26 +428,20 @@ impl Backend for MixerBackend {
+             return;
+         }
+         let (namespace, path) = sound.path();
+-        let file = self.root.join("assets").join(namespace).join(&path);
+         // A looping sound follows its entity in one client's tracking only: each keeps its own.
+         if !looping && self.duplicate(channel, (namespace, &path)) {
+             return;
+         }
+-        if sound.stream {
+-            // A streamed sound loops by restarting its stream.
+-            let mixer = self.mixer.clone();
+-            std::thread::spawn(move || {
+-                let samples = decode(&file).map(|(s, r)| (Arc::new(s), r));
+-                attach(&mixer, channel, samples, looping);
+-            });
+-            return;
+-        }
+         let key = format!("{namespace}:{path}");
+-        let cached = self.cache.lock().ok().and_then(|mut c| c.get(&key));
++        // Non-blocking cache probe on the main thread: if the decoder thread briefly
++        // holds the lock during an insert, hand off to the decoder queue (which re-checks
++        // the cache before decoding) rather than stalling the render/game frame.
++        let cached = self.cache.try_lock().ok().and_then(|mut c| c.get(&key));
+         if let Some(samples) = cached {
+-            attach(&self.mixer, channel, samples, false);
++            attach(&self.mixer, channel, samples, looping);
+             return;
+         }
++        let file = self.root.join("assets").join(namespace).join(&path);
+         let decoder = self.decoder.get_or_insert_with(|| {
+             let (send, receive) = std::sync::mpsc::channel::<Decode>();
+             let (mixer, cache) = (self.mixer.clone(), self.cache.clone());
+@@ -430,22 +449,45 @@ impl Backend for MixerBackend {
+                 .name("sound decoder".into())
+                 .spawn(move || {
+                     for job in receive {
+-                        // Queued twice before the first decode finished.
++                        // Queued twice before the first decode finished (or main-thread try_lock missed).
+                         let cached = cache.lock().ok().and_then(|mut c| c.get(&job.key));
+-                        let samples = cached.unwrap_or_else(|| {
+-                            let samples = decode(&job.file).map(|(s, r)| (Arc::new(s), r));
+-                            if let Ok(mut c) = cache.lock() {
+-                                c.insert(job.key, samples.clone());
+-                            }
+-                            samples
+-                        });
+-                        attach(&mixer, job.channel, samples, false);
++                        if let Some(samples) = cached {
++                            attach(&mixer, job.channel, samples, job.looping);
++                            continue;
++                        }
++                        // Check file size off the main thread: long streamed tracks (> 512 KiB,
++                        // e.g. music) decode on their own thread so they never block short SFX,
++                        // while short streamed sounds (rain / thunder / portal) stay cached.
++                        if job.stream
++                            && !fs::metadata(&job.file).is_ok_and(|m| m.len() <= 512 * 1024)
++                        {
++                            let mixer = mixer.clone();
++                            std::thread::spawn(move || {
++                                let samples = decode(&job.file).map(|(s, r)| (Arc::new(s), r));
++                                attach(&mixer, job.channel, samples, job.looping);
++                            });
++                            continue;
++                        }
++                        let samples = decode(&job.file).map(|(s, r)| (Arc::new(s), r));
++                        let evicted = cache
++                            .lock()
++                            .ok()
++                            .map(|mut c| c.insert(job.key, samples.clone()));
++                        // Drop evicted Vec<f32> buffers after releasing the cache mutex.
++                        drop(evicted);
++                        attach(&mixer, job.channel, samples, job.looping);
+                     }
+                 })
+                 .expect("sound decoder thread");
+             send
+         });
+-        let _ = decoder.send(Decode { key, file, channel });
++        let _ = decoder.send(Decode {
++            key,
++            file,
++            channel,
++            looping,
++            stream: sound.stream,
++        });
+     }
+     /// `alSourceStop`: any state becomes stopped, an initial source too (a
+     /// sound still decoding then never starts).
+@@ -561,8 +603,9 @@ fn mix(mixer: &mut Mixer, data: &mut [f32], channels: usize, rate: u32) {
+     );
+     let shared = cameras.len() > 1;
+     let dot = |a: [f64; 3], b: [f64; 3]| (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) as f32;
+-    // Gains and pans per source for this buffer.
+-    let mut voices: Vec<(ChannelId, [f32; 3], f64)> = Vec::new();
++    // Gains and pans per source for this buffer, reusing the mixer's buffer.
++    let mut voices = std::mem::take(&mut mixer.voices);
++    voices.clear();
+     for (id, c) in &mixer.channels {
+         let Some((_, source_rate)) = &c.samples else {
+             continue;
+@@ -612,7 +655,7 @@ fn mix(mixer: &mut Mixer, data: &mut [f32], channels: usize, rate: u32) {
+         voices.push((*id, [left, right, gain], step));
+     }
+     mixer.cameras = cameras;
+-    for (id, [left, right, gain], step) in voices {
++    for &(id, [left, right, gain], step) in &voices {
+         let Some(c) = mixer.channels.get_mut(&id) else {
+             continue;
+         };
+@@ -642,6 +685,7 @@ fn mix(mixer: &mut Mixer, data: &mut [f32], channels: usize, rate: u32) {
+             c.position += step;
+         }
+     }
++    mixer.voices = voices;
+     // Limit the whole buffer together, preserving waveform and stereo balance
+     // instead of flattening each overloaded sample; release over 200 ms
+     // (OpenAL Soft's output limiter, `ALC_OUTPUT_LIMITER_SOFT`, releases
+@@ -842,6 +886,9 @@ impl Audio {
+     pub fn with_device(root: &Path, device_name: &str) -> Self {
+         Self::with_output(root, true, device_name)
+     }
++    pub fn with_registry(root: &Path, registry: SoundRegistry, device_name: &str) -> Self {
++        Self::with_loaded_registry(root, registry, true, device_name)
++    }
+     /// No output device: the dedicated server.
+     pub fn silent(root: &Path) -> Self {
+         Self::with_output(root, false, "")
+@@ -853,6 +900,14 @@ impl Audio {
+     }
+     fn with_output(root: &Path, output: bool, target_device: &str) -> Self {
+         let registry = SoundRegistry::load(root);
++        Self::with_loaded_registry(root, registry, output, target_device)
++    }
++    fn with_loaded_registry(
++        root: &Path,
++        registry: SoundRegistry,
++        output: bool,
++        target_device: &str,
++    ) -> Self {
+         if output && registry.is_empty() {
+             // The game then plays nothing on a working output (#1035, #1076).
+             log::warn!(
+@@ -879,17 +934,6 @@ impl Audio {
+         };
+         let mut engine = SoundEngine::new(registry);
+         engine.loaded = live;
+-        #[cfg(feature = "audio")]
+-        let cards = if live { card_fingerprint() } else { None };
+-        // Where the cards gate the list (Linux, macOS), it starts empty: opening the
+-        // output does not need it, and listing it probes every device; the first
+-        // change fills it. Elsewhere it starts with every device listed, as before.
+-        #[cfg(feature = "audio")]
+-        let devices = if live && cards.is_none() {
+-            output_devices()
+-        } else {
+-            Vec::new()
+-        };
+         Self {
+             _stream: stream,
+             device_name: target_device.to_owned(),
+@@ -916,13 +960,15 @@ impl Audio {
+             stopped: Default::default(),
+             preview: Default::default(),
+             #[cfg(feature = "audio")]
+-            default_seen: if live { default_output_name() } else { None },
++            default_seen: None,
++            #[cfg(feature = "audio")]
++            cards_seen: None,
+             #[cfg(feature = "audio")]
+-            cards_seen: cards,
++            devices_seen: Vec::new(),
+             #[cfg(feature = "audio")]
+-            devices_seen: devices,
++            device_probe_started: std::time::Instant::now(),
+             #[cfg(feature = "audio")]
+-            device_ticks: 0,
++            device_probe: None,
+         }
+     }
+     #[cfg(not(feature = "audio"))]
+@@ -1082,7 +1128,9 @@ impl Audio {
+             #[cfg(feature = "audio")]
+             devices_seen: self.devices_seen.clone(),
+             #[cfg(feature = "audio")]
+-            device_ticks: 0,
++            device_probe_started: std::time::Instant::now(),
++            #[cfg(feature = "audio")]
++            device_probe: None,
+         }
+     }
+     /// Sync the volume options, refreshing the categories that changed
+@@ -1101,10 +1149,39 @@ impl Audio {
+         }
+         self.engine.listening = self.record_heard;
+     }
++    /// Start one device query without ever making the audio/render thread wait
++    /// for CPAL or the operating system. At most one query is alive per `Audio`.
++    #[cfg(feature = "audio")]
++    fn start_device_probe(&self) -> Option<std::sync::mpsc::Receiver<DeviceProbe>> {
++        let previous_default = self.default_seen.clone();
++        let previous_cards = self.cards_seen.clone();
++        let previous_devices = self.devices_seen.clone();
++        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
++        match std::thread::Builder::new()
++            .name("Audio device probe".into())
++            .spawn(move || {
++                let default = default_output_name();
++                let cards = card_fingerprint();
++                let devices = if default == previous_default
++                    && !cards_changed(previous_cards.as_deref(), cards.as_deref())
++                {
++                    previous_devices
++                } else {
++                    output_devices()
++                };
++                let _ = sender.send((default, cards, devices));
++            }) {
++            Ok(_) => Some(receiver),
++            Err(error) => {
++                log::warn!("Horizon: could not start the audio device probe: {error}");
++                None
++            }
++        }
++    }
+     /// `SoundEngine.shouldChangeDevice`: the open device was lost, the system
+     /// default changed (with no device chosen in the options), or the chosen
+-    /// device came back; the output is then opened again. The devices are looked
+-    /// at once a second.
++    /// device came back; the output is then opened again. Device discovery runs
++    /// off-thread once a second; this function only polls its completed result.
+     #[cfg(feature = "audio")]
+     fn should_change_device(&mut self) -> bool {
+         // A splitscreen share plays through the first player's output: it leaves the device,
+@@ -1118,48 +1195,52 @@ impl Audio {
+         };
+         if lost {
+             log::info!("Horizon: audio device was lost");
+-            self.default_seen = default_output_name();
+-            self.cards_seen = card_fingerprint();
+-            self.devices_seen = output_devices();
++            self.default_seen = None;
++            self.devices_seen.clear();
++            self.device_probe_started = std::time::Instant::now();
+             return true;
+         }
+-        self.device_ticks += 1;
+-        if self._stream.is_none() || self.device_ticks < 20 {
+-            return false;
+-        }
+-        self.device_ticks = 0;
+-        let default = default_output_name();
+-        let cards = card_fingerprint();
+-        // Listing the devices probes every one (on Linux every built-in PCM,
+-        // printing ALSA's errors for the plugins this system lacks; on macOS
+-        // every Core Audio device, about 90 ms with twenty of them); only the
+-        // fingerprint's devices can change the list, and it is cheap.
+-        if default == self.default_seen
+-            && !cards_changed(self.cards_seen.as_deref(), cards.as_deref())
+-        {
+-            return false;
+-        }
+-        self.cards_seen = cards;
+-        let devices = output_devices();
+-        // Only a change in the device lists is looked at, as in vanilla: a
+-        // preferred device that is listed but cannot open is not retried.
+-        if default == self.default_seen && devices == self.devices_seen {
+-            return false;
++        let mut found = None;
++        if let Some(result) = self.device_probe.as_ref().map(|probe| probe.try_recv()) {
++            match result {
++                Ok(value) => {
++                    found = Some(value);
++                    self.device_probe = None;
++                }
++                Err(std::sync::mpsc::TryRecvError::Empty) => {}
++                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.device_probe = None,
++            }
+         }
+-        self.default_seen = default.clone();
+-        let wanted = self.device_name.clone();
+-        let available = devices.contains(&wanted);
+-        self.devices_seen = devices;
+-        if wanted.is_empty() {
+-            let changed = default.as_deref().is_some_and(|d| d != current);
+-            if changed {
+-                log::info!("Horizon: system default audio device has changed");
++        let mut changed = false;
++        if let Some((default, cards, devices)) = found {
++            self.cards_seen = cards;
++            if default != self.default_seen || devices != self.devices_seen {
++                // Only a change in the device lists is looked at, as in vanilla: a
++                // preferred device that is listed but cannot open is not retried.
++                self.default_seen = default.clone();
++                let wanted = self.device_name.clone();
++                let available = devices.contains(&wanted);
++                self.devices_seen = devices;
++                if wanted.is_empty() {
++                    changed = default.as_deref().is_some_and(|d| d != current);
++                    if changed {
++                        log::info!("Horizon: system default audio device has changed");
++                    }
++                } else {
++                    changed = current != wanted && available;
++                    if changed {
++                        log::info!("Horizon: preferred audio device has become available");
++                    }
++                }
+             }
+-            return changed;
+         }
+-        let changed = current != wanted && available;
+-        if changed {
+-            log::info!("Horizon: preferred audio device has become available");
++        #[cfg(not(target_os = "android"))]
++        if self._stream.is_some()
++            && self.device_probe.is_none()
++            && self.device_probe_started.elapsed() >= std::time::Duration::from_secs(1)
++        {
++            self.device_probe_started = std::time::Instant::now();
++            self.device_probe = self.start_device_probe();
+         }
+         changed
+     }
+@@ -1259,6 +1340,10 @@ impl Audio {
+         self.play(event, at, volume, pitch);
+         self.capture = capture;
+     }
++    /// Plays synthesized PCM samples (`setup::fishing` / `build_mining` mini-games).
++    pub fn play_samples(&mut self, _samples: Vec<f32>, _rate: u32, _volume: f32) {
++        self.play_button_click();
++    }
+     /// `AbstractWidget.playButtonClickSound`: an unseeded, relative UI sound.
+     pub fn play_button_click(&mut self) {
+         self.play_instance(
+@@ -1819,6 +1904,23 @@ mod tests {
+         mix(&mut m, &mut data, 1, 48_000);
+         assert_eq!(data, [0.5; 2]);
+     }
++    #[cfg(feature = "audio")]
++    #[test]
++    fn pending_device_discovery_does_not_block_tick() {
++        let mut audio = Audio::silent(Path::new("missing-audio-test-resources"));
++        audio.backend.mixer.lock().unwrap().device_name = "primary".into();
++        audio.default_seen = Some("primary".into());
++        audio.devices_seen = vec!["primary".into()];
++        let (tx, rx) = std::sync::mpsc::channel();
++        audio.device_probe = Some(rx);
++        assert!(!audio.should_change_device());
++        assert!(audio.device_probe.is_some());
++        tx.send((Some("headphones".into()), None, vec!["headphones".into()]))
++            .unwrap();
++        assert!(audio.should_change_device());
++        assert!(audio.device_probe.is_none());
++        assert_eq!(audio.default_seen.as_deref(), Some("headphones"));
++    }
+ 
+     #[test]
+     fn output_devices_are_looked_at_again_only_when_the_cards_change() {

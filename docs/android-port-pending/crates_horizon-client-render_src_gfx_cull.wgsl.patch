@@ -1,0 +1,25 @@
+diff --git a/crates/horizon-client-render/src/gfx/cull.wgsl b/crates/horizon-client-render/src/gfx/cull.wgsl
+index b06d4ccc27..7baec43ffb 100644
+--- a/crates/horizon-client-render/src/gfx/cull.wgsl
++++ b/crates/horizon-client-render/src/gfx/cull.wgsl
+@@ -16,7 +16,7 @@ struct Globals {
+ // it, and the test only tells whether it is still in sight).
+ @group(0) @binding(0) var<storage, read> tests: array<vec4<u32>>;
+ // Per test: the stamp of the frame whose test saw the box.
+-@group(0) @binding(1) var<storage, read_write> results: array<u32>;
++@group(0) @binding(1) var<storage, read_write> results: array<atomic<u32>>;
+ // Phase 2's draws, 5 words each, with instance counts of 0 until seen.
+ @group(0) @binding(2) var<storage, read_write> phase2: array<u32>;
+ // Camera-relative origin of each visible section.
+@@ -89,8 +89,9 @@ fn vs_box(@builtin(vertex_index) v: u32, @builtin(instance_index) t: u32) -> Box
+ // The box is seen at this fragment: store the stamp, and give its phase 2
+ // draws their instance.
+ fn see(t: u32) {
+-    if results[t] != params.stamp {
+-        results[t] = params.stamp;
++    // Many fragments can see the same box concurrently. Elect one writer;
++    // plain loads/stores race even when every fragment writes the same stamp.
++    if atomicExchange(&results[t], params.stamp) != params.stamp {
+         let test = tests[t];
+         for (var k = 0u; k < test.z; k++) {
+             phase2[(test.y + k) * 5u + 1u] = 1u;

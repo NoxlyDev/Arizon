@@ -1,0 +1,57 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 5fe7b7738c..88e780bec5 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -1,6 +1,7 @@
+ [workspace]
+-exclude = ["launcher", "crates/horizon-telemetry-server", "crates/horizon-mod-registry", "third_party/wgpu-hal", "third_party/naga"]
++exclude = ["launcher", "crates/horizon-telemetry-server", "crates/horizon-mod-registry", "third_party/wgpu-hal", "third_party/winit", "third_party/naga"]
+ members = [
++    "crates/horizon-android",
+     "crates/horizon-core",
+     "crates/horizon-dualsense",
+     "crates/horizon-narrator",
+@@ -26,14 +27,27 @@ members = [
+     "crates/horizon-bench",
+     "crates/horizon-friends",
+     "crates/horizon-relay",
++    "crates/horizon-mod-sdk",
+     "crates/horizon-mods",
++    "crates/horizon-mods/tests/guest",
++    "crates/horizon-mods/tests/ui_guest",
+     "crates/cargo-horizon-mod",
+     "crates/horizon-port-pack",
+     "crates/horizon-shaders",
+     "crates/horizon-optifine",
+     "crates/horizon-shader-api",
+     "crates/horizon-release-sign",
++    "crates/horizon-mod-sdk/examples/coords-hud",
++    "crates/horizon-mod-sdk/examples/predator-missile",
++    "crates/horizon-mod-sdk/examples/welcome",
++    "crates/horizon-mod-sdk/examples/beacons",
++    "mods/official/fps-overlay",
++    "mods/official/keystrokes",
++    "mods/official/far-view",
++    "mods/official/minimap",
++    "mods/official/zoom",
+     "xtask",
++    "mods/official/recipes",
+ ]
+ resolver = "2"
+ 
+@@ -61,6 +75,7 @@ large_enum_variant = "allow"
+ # frame wait for the GPU to finish the one before (#4604).
+ # Drop this and the folder once a wgpu release has these fixes.
+ [patch.crates-io]
++winit = { path = "third_party/winit" }
+ wgpu-hal = { path = "third_party/wgpu-hal" }
+ # naga 30.0.1, with the fixes to its GLSL frontend that shader packs need (THIRD_PARTY_NOTICES.md).
+ naga = { path = "third_party/naga" }
+@@ -71,6 +86,7 @@ naga = { path = "third_party/naga" }
+ debug = "line-tables-only"
+ 
+ [profile.release]
++opt-level = 3
+ lto = "thin"
+ codegen-units = 1
+ 

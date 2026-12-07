@@ -72,6 +72,8 @@ pub(crate) struct SpriteAnimator {
     size: u32,
     /// The layers the last `animate` rewrote, counted over all arrays.
     changed: Vec<u32>,
+    /// Reusable scratch buffer for CPU sprite animation blending (`Writer::Cpu`).
+    mix_scratch: Vec<u8>,
     /// Whether each sprite layer has an animation.
     is_animated: Vec<bool>,
     /// Whether any animated sprite uses a Polytone mode driven by inputs other than `tick`.
@@ -263,6 +265,7 @@ impl SpriteAnimator {
                 },
                 size,
                 changed: Vec::new(),
+                mix_scratch: Vec::new(),
                 is_animated,
                 has_modes,
                 modes: AnimationModes::new(animations),
@@ -345,6 +348,7 @@ impl SpriteAnimator {
             writer: Writer::Gpu { jobs, pipeline },
             size,
             changed: Vec::new(),
+            mix_scratch: Vec::new(),
             is_animated,
             has_modes,
             modes: AnimationModes::new(animations),
@@ -451,6 +455,7 @@ impl SpriteAnimator {
                         let job: [u32; 5] = std::array::from_fn(|i| u32::from_le_bytes(words[i]));
                         for level in 0..texture.mip_level_count() {
                             let width = self.size >> level;
+                            let pixels = mix_level_into(&mut self.mix_scratch, frames, job, width);
                             uploads.texture(
                                 encoder,
                                 wgpu::TexelCopyTextureInfo {
@@ -465,7 +470,7 @@ impl SpriteAnimator {
                                 },
                                 width,
                                 width,
-                                &mix_level(frames, job, width),
+                                pixels,
                             );
                         }
                     }
@@ -574,8 +579,26 @@ fn pipeline(device: &wgpu::Device) -> Option<(wgpu::ComputePipeline, wgpu::BindG
 
 /// `animate.wgsl` on the CPU: one `width` wide level of a job
 /// (`[layer, current, next, millis, edge]`) from `frames`' chains.
-fn mix_level(frames: &[u8], [_, current, next, millis, edge]: [u32; 5], width: u32) -> Vec<u8> {
-    let mut out = Vec::with_capacity((width * width * 4) as usize);
+fn mix_level_into<'a>(
+    out: &'a mut Vec<u8>,
+    frames: &'a [u8],
+    [_, current, next, millis, edge]: [u32; 5],
+    width: u32,
+) -> &'a [u8] {
+    // Uninterpolated mip levels at or below the sprite's native edge are already
+    // stored contiguously in `frames`: borrow them directly without copying.
+    if millis == 0 && width <= edge {
+        let first_texel = if width == edge {
+            0
+        } else {
+            4 * (edge * edge - width * width) / 3
+        };
+        let start = ((current + first_texel) * 4) as usize;
+        let len = (width * width * 4) as usize;
+        return &frames[start..start + len];
+    }
+    out.clear();
+    out.reserve((width * width * 4) as usize);
     for y in 0..width {
         for x in 0..width {
             let texel = if width >= edge {
@@ -596,7 +619,7 @@ fn mix_level(frames: &[u8], [_, current, next, millis, edge]: [u32; 5], width: u
             }));
         }
     }
-    out
+    out.as_slice()
 }
 
 /// The first level's edge of a layer's chains: its native side when that is a power of two

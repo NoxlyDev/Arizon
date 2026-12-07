@@ -1,0 +1,155 @@
+diff --git a/crates/horizon-client-render/src/mesher/lighting.rs b/crates/horizon-client-render/src/mesher/lighting.rs
+index 8140ce7e9e..70a5c4ba8e 100644
+--- a/crates/horizon-client-render/src/mesher/lighting.rs
++++ b/crates/horizon-client-render/src/mesher/lighting.rs
+@@ -9,6 +9,7 @@ use horizon_assets::model::Direction as D;
+ pub(super) const FULL_BRIGHT: u32 = 0x00F0_00F0;
+ 
+ /// `CardinalLighting.DEFAULT`/`NETHER` by face.
++#[inline]
+ pub(super) fn cardinal(nether: bool, face: D) -> f32 {
+     match face {
+         D::Down if nether => 0.9,
+@@ -19,6 +20,7 @@ pub(super) fn cardinal(nether: bool, face: D) -> f32 {
+         D::West | D::East => 0.6,
+     }
+ }
++#[inline]
+ fn normal(face: D) -> [i32; 3] {
+     match face {
+         D::Down => [0, -1, 0],
+@@ -29,19 +31,23 @@ fn normal(face: D) -> [i32; 3] {
+         D::East => [1, 0, 0],
+     }
+ }
++#[inline]
+ pub(super) fn step(p: [i32; 3], face: D) -> [i32; 3] {
+     let n = normal(face);
+     [p[0] + n[0], p[1] + n[1], p[2] + n[2]]
+ }
++#[inline]
+ fn state<'a>(pad: &Padded, info: &'a [Info], p: [i32; 3]) -> &'a Info {
+     &info[pad.blocks[pi(p[0], p[1], p[2])] as usize]
+ }
+ /// `LightCoordsUtil.getLightCoords`: light at `p` as seen through `state`
+ /// (block level << 4 | sky level << 20).
++#[inline]
+ pub(super) fn coords(pad: &Padded, state: &Info, p: [i32; 3]) -> u32 {
+     packed_coords(state, pad.light[pi(p[0], p[1], p[2])])
+ }
+ /// `coords` of a stored light byte (sky level << 4 | block level).
++#[inline]
+ pub(super) fn packed_coords(state: &Info, packed: u8) -> u32 {
+     if state.emissive {
+         return FULL_BRIGHT;
+@@ -63,6 +69,7 @@ pub(super) fn with_emission(coords: u32, emission: u8) -> u32 {
+ }
+ /// `LightCoordsUtil.smoothBlend`: zero samples take the centre; samples without
+ /// sky light borrow the centre's sky.
++#[inline]
+ pub(super) fn smooth_blend(mut a: u32, mut b: u32, mut c: u32, center: u32) -> u32 {
+     if center >> 20 & 15 > 2 || center >> 4 & 15 > 2 {
+         for n in [&mut a, &mut b, &mut c] {
+@@ -84,10 +91,12 @@ fn weighted_blend(c: [u32; 4], w: [f32; 4]) -> u32 {
+     channel(0) | channel(16) << 16
+ }
+ /// `ARGB.gray` channel: `Mth.floor(brightness * 255)`.
++#[inline]
+ pub(super) fn gray(brightness: f32) -> i32 {
+     (brightness * 255.0).floor() as i32
+ }
+ /// One channel of `ARGB.scaleRGB(color, float)`.
++#[inline]
+ pub(super) fn scale(channel: i32, by: f32) -> i32 {
+     ((channel as f32 * by) as i32).clamp(0, 255)
+ }
+@@ -232,6 +241,7 @@ struct Shape {
+     partial: bool,
+     cubic: bool,
+ }
++#[inline]
+ fn shape(positions: &[[f32; 3]; 4], face: D, full: bool) -> Shape {
+     let (mut min, mut max) = ([32f32; 3], [-32f32; 3]);
+     for p in positions {
+@@ -240,28 +250,31 @@ fn shape(positions: &[[f32; 3]; 4], face: D, full: bool) -> Shape {
+             max[i] = max[i].max(p[i]);
+         }
+     }
+-    let mut bounds = [0f32; 12];
+-    for (index, value) in [
+-        (WEST, min[0]),
+-        (EAST, max[0]),
+-        (DOWN, min[1]),
+-        (UP, max[1]),
+-        (NORTH, min[2]),
+-        (SOUTH, max[2]),
+-    ] {
+-        bounds[index as usize] = value;
+-        bounds[index as usize + 6] = 1.0 - value;
+-    }
+     let (lo, hi) = (1.0e-4f32, 0.9999f32);
+-    let partial = |a: usize, b: usize| min[a] >= lo || min[b] >= lo || max[a] <= hi || max[b] <= hi;
++    let is_partial = |a: usize, b: usize| min[a] >= lo || min[b] >= lo || max[a] <= hi || max[b] <= hi;
+     let (partial, cubic) = match face {
+-        D::Down => (partial(0, 2), min[1] == max[1] && (min[1] < lo || full)),
+-        D::Up => (partial(0, 2), min[1] == max[1] && (max[1] > hi || full)),
+-        D::North => (partial(0, 1), min[2] == max[2] && (min[2] < lo || full)),
+-        D::South => (partial(0, 1), min[2] == max[2] && (max[2] > hi || full)),
+-        D::West => (partial(1, 2), min[0] == max[0] && (min[0] < lo || full)),
+-        D::East => (partial(1, 2), min[0] == max[0] && (max[0] > hi || full)),
++        D::Down => (is_partial(0, 2), min[1] == max[1] && (min[1] < lo || full)),
++        D::Up => (is_partial(0, 2), min[1] == max[1] && (max[1] > hi || full)),
++        D::North => (is_partial(0, 1), min[2] == max[2] && (min[2] < lo || full)),
++        D::South => (is_partial(0, 1), min[2] == max[2] && (max[2] > hi || full)),
++        D::West => (is_partial(1, 2), min[0] == max[0] && (min[0] < lo || full)),
++        D::East => (is_partial(1, 2), min[0] == max[0] && (max[0] > hi || full)),
+     };
++    let mut bounds = [0f32; 12];
++    if partial {
++        bounds[WEST as usize] = min[0];
++        bounds[FLIP_WEST as usize] = 1.0 - min[0];
++        bounds[EAST as usize] = max[0];
++        bounds[FLIP_EAST as usize] = 1.0 - max[0];
++        bounds[DOWN as usize] = min[1];
++        bounds[FLIP_DOWN as usize] = 1.0 - min[1];
++        bounds[UP as usize] = max[1];
++        bounds[FLIP_UP as usize] = 1.0 - max[1];
++        bounds[NORTH as usize] = min[2];
++        bounds[FLIP_NORTH as usize] = 1.0 - min[2];
++        bounds[SOUTH as usize] = max[2];
++        bounds[FLIP_SOUTH as usize] = 1.0 - max[2];
++    }
+     Shape {
+         bounds,
+         partial,
+@@ -315,8 +328,9 @@ pub(super) fn ambient_occlusion(
+     let adjacency = &ADJACENCY[face as usize];
+     let corner = |i: usize| step(base, adjacency.corners[i]);
+     let sample = |p: [i32; 3]| {
+-        let s = state(pad, info, p);
+-        (coords(pad, s, p), s.shade)
++        let idx = pi(p[0], p[1], p[2]);
++        let s = &info[pad.blocks[idx] as usize];
++        (packed_coords(s, pad.light[idx]), s.shade)
+     };
+     let (light0, shade0) = sample(corner(0));
+     let (light1, shade1) = sample(corner(1));
+@@ -336,14 +350,15 @@ pub(super) fn ambient_occlusion(
+     let (light12, shade12) = diagonal(1, 2, p2 || p1);
+     let (light13, shade13) = diagonal(1, 3, p3 || p1);
+     let next = step(pos, face);
+-    let next_state = state(pad, info, next);
++    let next_idx = pi(next[0], next[1], next[2]);
++    let next_state = &info[pad.blocks[next_idx] as usize];
+     let light_center = if shape.cubic || !next_state.solid {
+-        coords(pad, next_state, next)
++        packed_coords(next_state, pad.light[next_idx])
+     } else {
+         coords(pad, own, pos)
+     };
+     let shade_center = if shape.cubic {
+-        state(pad, info, base).shade
++        next_state.shade
+     } else {
+         own.shade
+     };

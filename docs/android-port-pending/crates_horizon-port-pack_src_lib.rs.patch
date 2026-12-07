@@ -1,0 +1,19 @@
+diff --git a/crates/horizon-port-pack/src/lib.rs b/crates/horizon-port-pack/src/lib.rs
+index 84a01dc4d8..aa61886a8d 100644
+--- a/crates/horizon-port-pack/src/lib.rs
++++ b/crates/horizon-port-pack/src/lib.rs
+@@ -5,10 +5,14 @@
+ //! be rerun, resumed and inspected. The work folder belongs to the user: the
+ //! jars they downloaded and what is carried over from them stay there and
+ //! are never uploaded or committed.
++pub mod android_port;
+ pub mod carry;
+ pub mod check;
+ pub mod classes;
+ pub mod classify;
++pub mod datapacks;
++pub mod entry;
++pub mod events;
+ pub mod fetch;
+ pub mod import;
+ pub mod inventory;

@@ -1,0 +1,17 @@
+diff --git a/crates/horizon-client-render/src/gfx/pack_images.rs b/crates/horizon-client-render/src/gfx/pack_images.rs
+index 25fb917db8..365e9609b0 100644
+--- a/crates/horizon-client-render/src/gfx/pack_images.rs
++++ b/crates/horizon-client-render/src/gfx/pack_images.rs
+@@ -366,6 +366,12 @@ impl Buffers {
+     pub(super) fn has(&self, binding: u32) -> bool {
+         self.objects.contains_key(&binding)
+     }
++
++    /// Returns the buffer for `binding` when allocated.
++    pub(super) fn buffer_for(&self, binding: u32) -> Option<&wgpu::Buffer> {
++        let idx = self.objects.keys().position(|&k| k == binding)?;
++        self.buffers.get(idx)
++    }
+ }
+ 
+ /// A debug readback of one of the pack's images (`HORIZON_SHADER_PACK_DUMP=<name>`): every 60

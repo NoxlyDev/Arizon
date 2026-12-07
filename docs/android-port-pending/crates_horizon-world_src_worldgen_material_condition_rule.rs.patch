@@ -1,0 +1,75 @@
+diff --git a/crates/horizon-world/src/worldgen/material_condition/rule.rs b/crates/horizon-world/src/worldgen/material_condition/rule.rs
+index c1b4b89899..ed0fbfe99b 100644
+--- a/crates/horizon-world/src/worldgen/material_condition/rule.rs
++++ b/crates/horizon-world/src/worldgen/material_condition/rule.rs
+@@ -90,7 +90,7 @@ pub(super) enum CompiledRule<R: RandomSource> {
+ }
+ impl<R: RandomSource> CompiledRule<R> {
+     fn compile<S: MaterialSurfaceQueries>(
+-        rule: MaterialRule,
++        rule: &MaterialRule,
+         root: &R::Positional,
+         context: &mut Context<S>,
+         depth: usize,
+@@ -101,9 +101,9 @@ impl<R: RandomSource> CompiledRule<R> {
+             return Err(DecodeError::Field("material rule size"));
+         }
+         Ok(match rule {
+-            MaterialRule::Block(block) => Self::Block(block),
++            MaterialRule::Block(block) => Self::Block(*block),
+             MaterialRule::Reference(value) => {
+-                return Self::compile((*value).clone(), root, context, depth + 1, nodes);
++                return Self::compile(value.as_ref(), root, context, depth + 1, nodes);
+             }
+             MaterialRule::OreVein {
+                 ore,
+@@ -114,13 +114,13 @@ impl<R: RandomSource> CompiledRule<R> {
+                 richness,
+                 filler_gap,
+             } => {
+-                let density = context.surface.bind_density(density, true)?;
+-                let richness = context.surface.bind_density(richness, true)?;
+-                let gap = context.surface.bind_density(filler_gap, false)?;
++                let density = context.surface.bind_density(density.clone(), true)?;
++                let richness = context.surface.bind_density(richness.clone(), true)?;
++                let gap = context.surface.bind_density(filler_gap.clone(), false)?;
+                 let random = root.from_hash_of("minecraft:ore").fork_positional();
+                 Self::OreVein {
+-                    blocks: [ore, raw_ore, filler],
+-                    raw_ore_chance,
++                    blocks: [*ore, *raw_ore, *filler],
++                    raw_ore_chance: *raw_ore_chance,
+                     densities: [density, richness, gap],
+                     random,
+                 }
+@@ -130,7 +130,7 @@ impl<R: RandomSource> CompiledRule<R> {
+                 // Compile the predicate before the nested rule, regardless of
+                 // whether the predicate will match any subsequent position.
+                 let condition = Compiled::compile(if_true, root, context, depth + 1)?;
+-                let rule = Box::new(Self::compile(*then_run, root, context, depth + 1, nodes)?);
++                let rule = Box::new(Self::compile(then_run.as_ref(), root, context, depth + 1, nodes)?);
+                 // Compile both sides first: binding and errors must retain their order.
+                 match condition.constant_result() {
+                     Some(false) => Self::Empty,
+@@ -138,9 +138,9 @@ impl<R: RandomSource> CompiledRule<R> {
+                     None => Self::Condition { condition, rule },
+                 }
+             }
+-            MaterialRule::Sequence(mut children) => {
++            MaterialRule::Sequence(children) => {
+                 if children.len() == 1 {
+-                    return Self::compile(children.pop().unwrap(), root, context, depth + 1, nodes);
++                    return Self::compile(&children[0], root, context, depth + 1, nodes);
+                 }
+                 let mut result = Vec::with_capacity(children.len());
+                 for child in children {
+@@ -377,6 +377,9 @@ impl<R: RandomSource, S: MaterialSurfaceQueries> MaterialConditions<R, S> {
+     /// Compile all children in order, even after an unconditional block rule.
+     /// Failed compilation never adds a partial rule to this worker.
+     pub fn add_rule(&mut self, rule: MaterialRule) -> Result<usize, DecodeError> {
++        self.add_rule_ref(&rule)
++    }
++    pub fn add_rule_ref(&mut self, rule: &MaterialRule) -> Result<usize, DecodeError> {
+         if self.rules.len() >= 8192 {
+             return Err(DecodeError::Field("material rule count"));
+         }

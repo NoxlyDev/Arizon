@@ -1,0 +1,20 @@
+diff --git a/launcher/src/heads.rs b/launcher/src/heads.rs
+index ce81478cd1..7def1e000d 100644
+--- a/launcher/src/heads.rs
++++ b/launcher/src/heads.rs
+@@ -190,6 +190,7 @@ mod tests {
+         skin.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+             .unwrap();
+         let mut account = crate::account::Account {
++            provider: Default::default(),
+             name: "TestPlayer".into(),
+             uuid: "00000000000000000000000000000000".into(),
+             skin: Some((
+@@ -235,6 +236,7 @@ mod tests {
+         skin.put_pixel(8, 8, image::Rgba([3, 5, 7, 255]));
+         skin.save(&path).unwrap();
+         let account = crate::account::Account {
++            provider: Default::default(),
+             name: "TestPlayer".into(),
+             uuid: "00000000000000000000000000000000".into(),
+             skin: Some((

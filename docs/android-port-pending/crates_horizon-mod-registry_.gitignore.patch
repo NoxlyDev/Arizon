@@ -1,0 +1,7 @@
+diff --git a/crates/horizon-mod-registry/.gitignore b/crates/horizon-mod-registry/.gitignore
+new file mode 100644
+index 0000000000..b83d22266a
+--- /dev/null
++++ b/crates/horizon-mod-registry/.gitignore
+@@ -0,0 +1 @@
++/target/

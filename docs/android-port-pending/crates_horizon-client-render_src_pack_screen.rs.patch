@@ -1,0 +1,17 @@
+diff --git a/crates/horizon-client-render/src/pack_screen.rs b/crates/horizon-client-render/src/pack_screen.rs
+index d92dbf8ff1..f5b49ba15b 100644
+--- a/crates/horizon-client-render/src/pack_screen.rs
++++ b/crates/horizon-client-render/src/pack_screen.rs
+@@ -782,6 +782,12 @@ impl PackScreen {
+             self.filter(None);
+         }
+     }
++    #[cfg(target_os = "android")]
++    pub fn android_edit_value(&mut self, measure: &Measure) -> String {
++        self.search
++            .move_cursor_to(measure, self.search.value.chars().count(), false);
++        self.search.value.clone()
++    }
+     pub fn search_focused(&self) -> bool {
+         self.confirm.is_none() && self.focus == Focus::Search
+     }

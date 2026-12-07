@@ -1,0 +1,27 @@
+diff --git a/crates/horizon-theme/tokens.css b/crates/horizon-theme/tokens.css
+index 19f4e0c0d7..9265926c19 100644
+--- a/crates/horizon-theme/tokens.css
++++ b/crates/horizon-theme/tokens.css
+@@ -50,10 +50,10 @@
+   --night-card-hi: rgba(255, 255, 255, 0.94);
+   --night-stroke: rgba(59, 47, 120, 0.12);
+   --night-rule: rgba(59, 47, 120, 0.1);
+-  --font: "Geist", ui-sans-serif, system-ui, sans-serif;
++  --font: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+   --mono: "Geist Mono", ui-monospace, monospace;
+-  --pixel: "Pixelify Sans", "Geist", ui-sans-serif, sans-serif;
+-  --night-font: "Bricolage Grotesque", "Geist", ui-sans-serif, sans-serif;
++  --pixel: "Monocraft", "Bricolage Grotesque", ui-sans-serif, sans-serif;
++  --night-font: "Bricolage Grotesque", "Bricolage Grotesque", ui-sans-serif, sans-serif;
+   --night-display-font: "Bricolage Grotesque Display", "Bricolage Grotesque", ui-sans-serif, sans-serif;
+   --block-outline: 2px;
+   --block-bevel: 2px;
+@@ -122,7 +122,7 @@
+   --gutter: 64px;
+   --gutter-narrow: 16px;
+   --radius: 8px;
+-  --radius-plate: 12px;
++  --radius-plate: 10px;
+   --radius-pill: 999px;
+   --rule-width: 1px;
+   --control: 32px;

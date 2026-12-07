@@ -1,0 +1,151 @@
+diff --git a/crates/horizon-world/src/worldgen/material_condition.rs b/crates/horizon-world/src/worldgen/material_condition.rs
+index 59572a042d..7c4f3e1f4d 100644
+--- a/crates/horizon-world/src/worldgen/material_condition.rs
++++ b/crates/horizon-world/src/worldgen/material_condition.rs
+@@ -409,8 +409,47 @@ impl<R: RandomSource> Compiled<R> {
+         }
+     }
+ 
++    fn compile_biome_names<S: MaterialSurfaceQueries>(
++        names: &[String],
++        context: &mut Context<S>,
++    ) -> Result<Kind<R>, DecodeError> {
++        if names.len() > 8192 {
++            return Err(DecodeError::Field("biome condition size"));
++        }
++        let names = names
++            .iter()
++            .map(|name| codec::identifier(name))
++            .collect::<Result<BTreeSet<_>, _>>()?;
++        Ok(match &context.possible_biomes {
++            Some(possible) if names.is_disjoint(possible) => Kind::Constant(false),
++            Some(possible) if possible.is_subset(&names) => Kind::Constant(true),
++            // An empty list would not ask whether the surface numbers
++            // its biomes.
++            _ if names.is_empty() => Kind::Biome(names),
++            _ => match names
++                .iter()
++                .map(|name| context.surface.biome_index(name))
++                .collect::<Option<Vec<_>>>()
++            {
++                // Names no biome has never match the block's biome.
++                Some(ids) => {
++                    let mut bits = Vec::new();
++                    for id in ids.into_iter().flatten() {
++                        let word = id as usize / 64;
++                        if bits.len() <= word {
++                            bits.resize(word + 1, 0);
++                        }
++                        bits[word] |= 1 << (id % 64);
++                    }
++                    Kind::BiomeIds(bits)
++                }
++                None => Kind::Biome(names),
++            },
++        })
++    }
++
+     fn compile<S: MaterialSurfaceQueries>(
+-        condition: MaterialCondition,
++        condition: &MaterialCondition,
+         root: &R::Positional,
+         context: &mut Context<S>,
+         depth: usize,
+@@ -424,77 +463,41 @@ impl<R: RandomSource> Compiled<R> {
+         );
+         let kind = match condition {
+             MaterialCondition::BiomeTag(tag) => {
+-                return Self::compile(
+-                    MaterialCondition::Biome(tag.members().to_vec()),
+-                    root,
+-                    context,
+-                    depth + 1,
+-                );
+-            }
+-            MaterialCondition::Biome(names) => {
+-                if names.len() > 8192 {
+-                    return Err(DecodeError::Field("biome condition size"));
+-                }
+-                let names = names
+-                    .iter()
+-                    .map(|name| codec::identifier(name))
+-                    .collect::<Result<BTreeSet<_>, _>>()?;
+-                match &context.possible_biomes {
+-                    Some(possible) if names.is_disjoint(possible) => Kind::Constant(false),
+-                    Some(possible) if possible.is_subset(&names) => Kind::Constant(true),
+-                    // An empty list would not ask whether the surface numbers
+-                    // its biomes.
+-                    _ if names.is_empty() => Kind::Biome(names),
+-                    _ => match names
+-                        .iter()
+-                        .map(|name| context.surface.biome_index(name))
+-                        .collect::<Option<Vec<_>>>()
+-                    {
+-                        // Names no biome has never match the block's biome.
+-                        Some(ids) => {
+-                            let mut bits = Vec::new();
+-                            for id in ids.into_iter().flatten() {
+-                                let word = id as usize / 64;
+-                                if bits.len() <= word {
+-                                    bits.resize(word + 1, 0);
+-                                }
+-                                bits[word] |= 1 << (id % 64);
+-                            }
+-                            Kind::BiomeIds(bits)
+-                        }
+-                        None => Kind::Biome(names),
+-                    },
++                if depth + 1 >= 256 {
++                    return Err(DecodeError::Field("material condition depth"));
+                 }
++                Self::compile_biome_names(tag.members(), context)?
+             }
++            MaterialCondition::Biome(names) => Self::compile_biome_names(names, context)?,
+             MaterialCondition::NoiseThreshold {
+                 noise,
+                 min,
+                 max,
+                 is_3d,
+             } => Kind::Noise {
+-                sampler: context.bind_noise(&codec::identifier(&noise)?, is_3d)?,
+-                min,
+-                max,
++                sampler: context.bind_noise(&codec::identifier(noise)?, *is_3d)?,
++                min: *min,
++                max: *max,
+             },
+             MaterialCondition::Reference(reference) => {
+-                return Self::compile(reference.value().clone(), root, context, depth + 1);
++                return Self::compile(reference.value(), root, context, depth + 1);
+             }
+             MaterialCondition::Not(child) => {
+-                Kind::Not(Box::new(Self::compile(*child, root, context, depth + 1)?))
++                Kind::Not(Box::new(Self::compile(child, root, context, depth + 1)?))
+             }
+             MaterialCondition::VerticalGradient {
+                 random_name,
+                 true_at_and_below,
+                 false_at_and_above,
+             } => {
+-                let random_name = codec::identifier(&random_name)?;
++                let random_name = codec::identifier(random_name)?;
+                 Kind::Gradient {
+                     low: true_at_and_below.resolve(context.generation),
+                     high: false_at_and_above.resolve(context.generation),
+                     random: root.from_hash_of(&random_name).fork_positional(),
+                 }
+             }
+-            other => Kind::Simple(other),
++            other => Kind::Simple(other.clone()),
+         };
+         Ok(Self {
+             kind,
+@@ -691,7 +694,7 @@ impl<R: RandomSource, S: MaterialSurfaceQueries> MaterialConditions<R, S> {
+         if self.conditions.len() >= 8192 {
+             return Err(DecodeError::Field("material condition count"));
+         }
+-        let compiled = Compiled::compile(condition, &self.root, &mut self.context, 0)?;
++        let compiled = Compiled::compile(&condition, &self.root, &mut self.context, 0)?;
+         let index = self.conditions.len();
+         self.conditions.push(compiled);
+         Ok(index)

@@ -1,0 +1,128 @@
+diff --git a/crates/horizon-client/src/mobs/seen_grid.rs b/crates/horizon-client/src/mobs/seen_grid.rs
+index e4f5b1dd8b..1d8d196144 100644
+--- a/crates/horizon-client/src/mobs/seen_grid.rs
++++ b/crates/horizon-client/src/mobs/seen_grid.rs
+@@ -54,6 +54,32 @@ impl SeenGrid {
+         }
+         self.cells.entry(at).or_default().push(i as u32);
+     }
++    /// Zero-allocation stack-backed candidate indices for small local queries
++    /// (<= 32 candidates), spilling to heap only when a dense cluster exceeds 32.
++    pub fn candidates_small(&self, area: Aabb) -> Option<NearIndices> {
++        let margin = self.reach + 1.0;
++        let lo = column(area.min(Axis::X) - margin, area.min(Axis::Z) - margin);
++        let hi = column(area.max(Axis::X), area.max(Axis::Z));
++        let span = |a: i32, b: i32| i64::from(b) - i64::from(a) + 1;
++        let (nx, nz) = (span(lo.0, hi.0), span(lo.1, hi.1));
++        if nx < 1 || nz < 1 || nx.saturating_mul(nz) > self.cells.len() as i64 {
++            return None;
++        }
++        let mut storage = NearStorage::Inline {
++            buf: [0; NEAR_INLINE_CAP],
++            len: 0,
++            pos: 0,
++        };
++        for x in lo.0..=hi.0 {
++            for z in lo.1..=hi.1 {
++                if let Some(list) = self.cells.get(&(x, z)) {
++                    storage.extend_from_slice(list);
++                }
++            }
++        }
++        storage.sort_unstable();
++        Some(NearIndices { storage })
++    }
+     /// The indices, ascending, of every entry whose box can meet `area`
+     /// (a superset: callers still test it). False when the area spans more
+     /// columns than the grid holds (or is not finite): scan them all.
+@@ -81,6 +107,90 @@ impl SeenGrid {
+     }
+ }
+ 
++const NEAR_INLINE_CAP: usize = 32;
++
++enum NearStorage {
++    Inline {
++        buf: [u32; NEAR_INLINE_CAP],
++        len: usize,
++        pos: usize,
++    },
++    Heap {
++        vec: Vec<u32>,
++        pos: usize,
++    },
++}
++
++impl NearStorage {
++    fn extend_from_slice(&mut self, slice: &[u32]) {
++        if slice.is_empty() {
++            return;
++        }
++        match self {
++            Self::Inline { buf, len, .. } => {
++                if *len + slice.len() <= NEAR_INLINE_CAP {
++                    buf[*len..*len + slice.len()].copy_from_slice(slice);
++                    *len += slice.len();
++                } else {
++                    let mut vec = Vec::with_capacity(*len + slice.len());
++                    vec.extend_from_slice(&buf[..*len]);
++                    vec.extend_from_slice(slice);
++                    *self = Self::Heap { vec, pos: 0 };
++                }
++            }
++            Self::Heap { vec, .. } => vec.extend_from_slice(slice),
++        }
++    }
++
++    fn sort_unstable(&mut self) {
++        match self {
++            Self::Inline { buf, len, .. } => {
++                if *len > 1 {
++                    buf[..*len].sort_unstable();
++                }
++            }
++            Self::Heap { vec, .. } => {
++                if vec.len() > 1 {
++                    vec.sort_unstable();
++                }
++            }
++        }
++    }
++}
++
++/// Ascending snapshot indices returned by [`SeenGrid::candidates_small`].
++pub struct NearIndices {
++    storage: NearStorage,
++}
++
++impl Iterator for NearIndices {
++    type Item = u32;
++
++    #[inline]
++    fn next(&mut self) -> Option<u32> {
++        match &mut self.storage {
++            NearStorage::Inline { buf, len, pos } => {
++                if *pos < *len {
++                    let v = buf[*pos];
++                    *pos += 1;
++                    Some(v)
++                } else {
++                    None
++                }
++            }
++            NearStorage::Heap { vec, pos } => {
++                if *pos < vec.len() {
++                    let v = vec[*pos];
++                    *pos += 1;
++                    Some(v)
++                } else {
++                    None
++                }
++            }
++        }
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;

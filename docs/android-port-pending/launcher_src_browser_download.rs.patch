@@ -1,0 +1,11 @@
+diff --git a/launcher/src/browser/download.rs b/launcher/src/browser/download.rs
+index 47af5375c8..7e1c987aca 100644
+--- a/launcher/src/browser/download.rs
++++ b/launcher/src/browser/download.rs
+@@ -1,5 +1,5 @@
+ //! Downloads that reach the game folder only when their checksum matches the source's.
+-use super::{safe_name, FileRef};
++use super::{FileRef, safe_name};
+ use sha1::Sha1;
+ use sha2::{Digest, Sha256, Sha512};
+ use std::fs;

@@ -1,0 +1,104 @@
+diff --git a/crates/horizon-world/src/worldgen/carving.rs b/crates/horizon-world/src/worldgen/carving.rs
+index d627050140..724c99779d 100644
+--- a/crates/horizon-world/src/worldgen/carving.rs
++++ b/crates/horizon-world/src/worldgen/carving.rs
+@@ -68,6 +68,25 @@ pub fn apply_carving_mask<R: RandomSource, S: MaterialSurfaceQueries, B: Terrain
+     inputs: TopMaterialInputs<'_, R, S>,
+     aquifer: &mut (impl TerrainAquifer + ?Sized),
+     blocks: &CarvingBlocks,
++    filter: impl FnMut([i32; 3]) -> bool,
++) -> Result<(), SurfaceError>
++where
++    R::Positional: Clone,
++{
++    apply_carving_mask_ref(chunk, mask, &rule, inputs, aquifer, blocks, filter)
++}
++
++pub(crate) fn apply_carving_mask_ref<
++    R: RandomSource,
++    S: MaterialSurfaceQueries,
++    B: TerrainBlockStates,
++>(
++    chunk: &mut TerrainChunk<'_, B>,
++    mask: &CarvingMask,
++    rule: &MaterialRule,
++    inputs: TopMaterialInputs<'_, R, S>,
++    aquifer: &mut (impl TerrainAquifer + ?Sized),
++    blocks: &CarvingBlocks,
+     mut filter: impl FnMut([i32; 3]) -> bool,
+ ) -> Result<(), SurfaceError>
+ where
+@@ -76,9 +95,10 @@ where
+     if mask.is_empty() {
+         return Ok(());
+     }
+-    // Restoring the dirt under a carved cell used to build a fresh material
+-    // worker, compile the whole surface rule and allocate its bindings for every
+-    // cell. One worker now serves the pass; only the 1x1x1 bindings move.
++    // Lazily initialize the material worker and compile the surface rule only
++    // if a carved column actually exposes dirt beneath grass/mycelium. Most
++    // underground caves never touch the surface, so this avoids compiling the
++    // full Overworld material rule tree on the majority of carved chunks.
+     let TopMaterialInputs {
+         generation,
+         root,
+@@ -86,17 +106,11 @@ where
+         preliminary_surface,
+         density_context,
+     } = inputs;
+-    let volume =
+-        DensityVolume::new([1; 3], [0; 3], [1; 3]).map_err(|_| SurfaceError::InvalidVolume)?;
+-    let sources = MaterialDensitySources::new(
+-        surface,
+-        volume,
+-        preliminary_surface,
+-        SamplerContext::default(),
+-    )?;
+-    let mut worker =
+-        MaterialConditions::<R, _>::with_possible_biomes(generation, root, sources, None);
+-    let rule = worker.add_rule(rule)?;
++    let mut deferred = Some((root, surface, preliminary_surface));
++    let mut worker_and_rule: Option<(
++        MaterialConditions<R, MaterialDensitySources<S>>,
++        usize,
++    )> = None;
+     let cx = chunk.position().x.wrapping_shl(4);
+     let cz = chunk.position().z.wrapping_shl(4);
+     for column in mask.columns() {
+@@ -125,11 +139,33 @@ where
+             let below = y.wrapping_sub(1);
+             if found_surface && blocks.flags(chunk.block(x, below, z))? & 4 != 0 {
+                 let submerged = chunk.block_properties(state).has_fluid();
+-                worker.retarget_surface_densities([x, below, z])?;
++                let (worker, compiled_rule) = match worker_and_rule.as_mut() {
++                    Some(pair) => {
++                        pair.0.retarget_surface_densities([x, below, z])?;
++                        pair
++                    }
++                    None => {
++                        let (root, surface, preliminary_surface) =
++                            deferred.take().expect("deferred worker inputs");
++                        let volume = DensityVolume::new([1; 3], [x, below, z], [1; 3])
++                            .map_err(|_| SurfaceError::InvalidVolume)?;
++                        let sources = MaterialDensitySources::new(
++                            surface,
++                            volume,
++                            preliminary_surface,
++                            SamplerContext::default(),
++                        )?;
++                        let mut worker = MaterialConditions::<R, _>::with_possible_biomes(
++                            generation, root, sources, None,
++                        );
++                        let compiled_rule = worker.add_rule_ref(rule)?;
++                        worker_and_rule.insert((worker, compiled_rule))
++                    }
++                };
+                 let replacement = top_material_cell(
+-                    &mut worker,
++                    worker,
+                     chunk,
+-                    rule,
++                    *compiled_rule,
+                     BlockPos::new(x, below, z),
+                     submerged,
+                 )?;

@@ -1,0 +1,82 @@
+diff --git a/crates/horizon-protocol/src/buf.rs b/crates/horizon-protocol/src/buf.rs
+index 4b82513417..c3c8fac29f 100644
+--- a/crates/horizon-protocol/src/buf.rs
++++ b/crates/horizon-protocol/src/buf.rs
+@@ -77,10 +77,21 @@ impl<'a> Reader<'a> {
+         Ok(f64::from_be_bytes(self.array()?))
+     }
+     /// VarInt.read: at most five 7-bit groups, least significant first.
++    #[inline]
+     pub fn varint(&mut self) -> Result<i32> {
++        // Fast path: >90% of protocol VarInts (packet IDs, palette entries, counts) fit in 1 byte.
++        if let Some(&b0) = self.data.get(self.pos)
++            && b0 & 0x80 == 0
++        {
++            self.pos += 1;
++            return Ok(i32::from(b0));
++        }
+         let mut value = 0u32;
+         for i in 0..5 {
+-            let b = self.u8()?;
++            let Some(&b) = self.data.get(self.pos) else {
++                return Err(Error::new("needed 1 bytes, 0 left"));
++            };
++            self.pos += 1;
+             value |= u32::from(b & 0x7F) << (7 * i);
+             if b & 0x80 == 0 {
+                 return Ok(value as i32);
+@@ -117,7 +128,9 @@ impl<'a> Reader<'a> {
+         let len = self.count(max.saturating_mul(3))?;
+         let s = std::str::from_utf8(self.bytes(len)?)
+             .map_err(|e| Error::new(format!("bad UTF-8: {e}")))?;
+-        if s.encode_utf16().count() > max {
++        // Valid UTF-8 always has <= s.len() UTF-16 code units, so skip the
++        // UTF-16 transcoding pass whenever the byte length already fits in `max`.
++        if s.len() > max && s.encode_utf16().count() > max {
+             return Err(Error::new(format!("string longer than {max} chars")));
+         }
+         Ok(s.to_owned())
+@@ -142,13 +155,27 @@ impl<'a> Reader<'a> {
+     }
+     pub fn long_array(&mut self) -> Result<Vec<i64>> {
+         let n = self.count(self.remaining() / 8)?;
+-        (0..n).map(|_| self.i64()).collect()
++        let raw = self.bytes(n * 8)?;
++        let mut out = Vec::with_capacity(n);
++        for chunk in raw.chunks_exact(8) {
++            out.push(i64::from_be_bytes(chunk.try_into().unwrap()));
++        }
++        Ok(out)
+     }
+     pub fn fixed_longs(&mut self, n: usize) -> Result<Vec<i64>> {
+-        if self.remaining() < n * 8 {
++        let byte_len = n
++            .checked_mul(8)
++            .ok_or_else(|| Error::new("fixed long array past the end"))?;
++        if self.remaining() < byte_len {
+             return Err(Error::new("fixed long array past the end"));
+         }
+-        (0..n).map(|_| self.i64()).collect()
++        let raw = &self.data[self.pos..self.pos + byte_len];
++        self.pos += byte_len;
++        let mut out = Vec::with_capacity(n);
++        for chunk in raw.chunks_exact(8) {
++            out.push(i64::from_be_bytes(chunk.try_into().unwrap()));
++        }
++        Ok(out)
+     }
+ }
+ 
+@@ -357,7 +384,11 @@ pub struct List<C>(PhantomData<C>);
+ impl<T, C: Codec<T>> Codec<Vec<T>> for List<C> {
+     fn read(r: &mut Reader) -> Result<Vec<T>> {
+         let n = r.count(r.remaining())?;
+-        (0..n).map(|_| C::read(r)).collect()
++        let mut out = Vec::with_capacity(n.min(4096));
++        for _ in 0..n {
++            out.push(C::read(r)?);
++        }
++        Ok(out)
+     }
+     fn write(v: &Vec<T>, w: &mut Writer) {
+         w.varint(v.len() as i32);

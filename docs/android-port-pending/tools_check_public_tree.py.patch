@@ -1,0 +1,33 @@
+diff --git a/tools/check_public_tree.py b/tools/check_public_tree.py
+index a447d153d7..d820e75fe0 100644
+--- a/tools/check_public_tree.py
++++ b/tools/check_public_tree.py
+@@ -7,14 +7,26 @@ import subprocess
+ import sys
+ 
+ PRIVATE_ROOTS = {".local", "decompiled", "minecraft", "assets", "run", "logs"}
+-PRIVATE_EXTENSIONS = {".jar", ".class", ".jfr", ".hprof", ".java"}
++PRIVATE_EXTENSIONS = {".jar", ".class", ".jfr", ".hprof", ".java", ".apk", ".aab", ".keystore", ".jks"}
+ ORIGINAL_JDK_TOOLS = {"tools/JfrSummary.java", "tests/java/JfrFixture.java"}
++# Owner-approved, original NativeActivity result callback; not recovered game code.
++ANDROID_RESULT_BRIDGE = "packaging/android/java/dev/horizon/android/HorizonActivity.java"
++ANDROID_DOCUMENTS_BRIDGE = "packaging/android/java/dev/horizon/android/HorizonDocumentsProvider.java"
++ANDROID_NATIVE_MODS_BRIDGE = "packaging/android/java/dev/horizon/android/NativeMods.java"
++ANDROID_UPDATE_PROVIDER_BRIDGE = "packaging/android/java/dev/horizon/android/UpdateApkProvider.java"
+ 
+ 
+ def prohibited(path):
+     parsed = PurePosixPath(path)
++    if parsed.name.lower() in {"local.properties", "control.json", "android-launch.json", "horizon-touch.json", "engine-data.zip", "horizon-resources.json"}:
++        return True
++    name = parsed.name.lower()
++    if name == ".env" or (name.startswith(".env.") and name != ".env.example"):
++        return True
++    if any(part in {".local", ".gradle", "node_modules", "__pycache__"} for part in parsed.parts):
++        return True
+     # Original JDK-only tools are an exact allowlist; recovered game Java stays private.
+-    if path in ORIGINAL_JDK_TOOLS:
++    if path in ORIGINAL_JDK_TOOLS or path in {ANDROID_RESULT_BRIDGE, ANDROID_DOCUMENTS_BRIDGE, ANDROID_NATIVE_MODS_BRIDGE, ANDROID_UPDATE_PROVIDER_BRIDGE}:
+         return False
+     # Original Horizon mod sources may also be tracked.
+     if parsed.suffix == ".java" and path.startswith(("mods/horizon/src/", "mods/horizon-lab/src/")):

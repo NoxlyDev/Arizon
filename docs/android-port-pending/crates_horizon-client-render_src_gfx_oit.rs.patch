@@ -1,0 +1,128 @@
+diff --git a/crates/horizon-client-render/src/gfx/oit.rs b/crates/horizon-client-render/src/gfx/oit.rs
+index b417f74f50..b63a252db1 100644
+--- a/crates/horizon-client-render/src/gfx/oit.rs
++++ b/crates/horizon-client-render/src/gfx/oit.rs
+@@ -526,11 +526,8 @@ impl Oit {
+         projection: &Mat4,
+         wants: [bool; 2],
+     ) {
+-        queue.write_buffer(
+-            &self.uniform,
+-            0,
+-            bytemuck::cast_slice(&[projection_terms(projection), [0.0; 2]].concat()),
+-        );
++        let [a, b] = projection_terms(projection);
++        queue.write_buffer(&self.uniform, 0, bytemuck::cast_slice(&[a, b, 0.0, 0.0]));
+         let [mask, clouds] = wants;
+         if let Some(t) = self.targets.as_mut().filter(|t| t.size == size) {
+             if mask && t.terrain_depth.is_none() {
+@@ -650,59 +647,76 @@ impl Oit {
+         let terrain_depth = water_mask.map_or(depth, |(_, d)| &d.view);
+         let [c0, c1] = &t.views.coefficients;
+         let culled = &t.views.culled;
+-        for (stage, label, group, first, then) in [
++        let bounds_first = [attachment(&t.views.bounds, wgpu::LoadOp::Clear(BOUNDS_CLEAR))];
++        let bounds_feat = [attachment(&t.views.bounds, load)];
++        let bounds_then = [attachment(culled, load)];
++        let trans_first = [attachment(c0, clear), attachment(c1, clear)];
++        let trans_then = [attachment(c0, load), attachment(c1, load)];
++        let accum_first = [attachment(&t.views.accumulated, clear)];
++        let accum_then = [attachment(&t.views.accumulated, load)];
++        let stages: [(
++            Stage,
++            &str,
++            &wgpu::BindGroup,
++            &[Option<wgpu::RenderPassColorAttachment<'_>>],
++            &[Option<wgpu::RenderPassColorAttachment<'_>>],
++            &[Option<wgpu::RenderPassColorAttachment<'_>>],
++        ); 3] = [
+             (
+                 Stage::DepthBounds,
+                 "OIT depth bounds",
+                 &t.alone,
+-                vec![attachment(
+-                    &t.views.bounds,
+-                    wgpu::LoadOp::Clear(BOUNDS_CLEAR),
+-                )],
++                &bounds_first,
++                &bounds_feat,
+                 // The clouds' bounds join the culled ones.
+-                vec![attachment(culled, load)],
++                &bounds_then,
+             ),
+             (
+                 Stage::Transmittance,
+                 "OIT transmittance",
+                 &t.sampled,
+-                vec![attachment(c0, clear), attachment(c1, clear)],
+-                vec![attachment(c0, load), attachment(c1, load)],
++                &trans_first,
++                &trans_then,
++                &trans_then,
+             ),
+             (
+                 Stage::Accumulate,
+                 "OIT accumulate",
+                 &t.accumulate,
+-                vec![attachment(&t.views.accumulated, clear)],
+-                vec![attachment(&t.views.accumulated, load)],
++                &accum_first,
++                &accum_then,
++                &accum_then,
+             ),
+-        ] {
++        ];
++        // When no boat water mask is active, terrain_depth and depth are the exact same
++        // TextureView, so features draw inside the same RenderPass to avoid 3 full-screen
++        // Rgba16Float LoadOp::Load tile-memory round-trips per frame on mobile TBDR GPUs.
++        let share_depth = water_mask.is_none();
++        for (stage, label, group, first, feat_targets, then) in stages {
+             {
+                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                     label: Some(label),
+-                    color_attachments: &first,
++                    color_attachments: first,
+                     depth_stencil_attachment: read_only(terrain_depth),
+                     ..Default::default()
+                 });
+                 pass.set_bind_group(GROUP, group, &[]);
+                 draw(&mut pass, stage);
++                if share_depth
++                    && let Some(features) = extras.features
++                {
++                    pass.set_bind_group(GROUP, group, &[]);
++                    features(&mut pass, stage);
++                }
+             }
+-            if let Some(features) = extras.features {
++            if !share_depth
++                && let Some(features) = extras.features
++            {
+                 // Over the world's own depth, even where a water mask patched
+                 // the terrain's: the masks only hide water.
+                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                     label: Some(label),
+-                    color_attachments: &[attachment(
+-                        match stage {
+-                            Stage::DepthBounds => &t.views.bounds,
+-                            Stage::Transmittance => c0,
+-                            Stage::Accumulate => &t.views.accumulated,
+-                        },
+-                        load,
+-                    )]
+-                    .into_iter()
+-                    .chain((stage == Stage::Transmittance).then(|| attachment(c1, load)))
+-                    .collect::<Vec<_>>(),
++                    color_attachments: feat_targets,
+                     depth_stencil_attachment: read_only(depth),
+                     ..Default::default()
+                 });
+@@ -718,7 +732,7 @@ impl Oit {
+                     t,
+                     stage,
+                     depth,
+-                    (label, group, &then),
++                    (label, group, then),
+                     (clouds, cloud_depth),
+                 );
+             }

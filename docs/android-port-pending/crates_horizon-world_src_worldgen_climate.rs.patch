@@ -1,0 +1,34 @@
+diff --git a/crates/horizon-world/src/worldgen/climate.rs b/crates/horizon-world/src/worldgen/climate.rs
+index 92c8bb080d..bb98d71694 100644
+--- a/crates/horizon-world/src/worldgen/climate.rs
++++ b/crates/horizon-world/src/worldgen/climate.rs
+@@ -97,6 +97,29 @@ impl ClimateSampler {
+             fields,
+         })
+     }
++    /// Reuse existing `ClimateVolume` field buffers across chunks on the same worker.
++    pub fn sample_volume_into(
++        &self,
++        context: &mut SamplerContext,
++        quart_minimum: [i32; 3],
++        extents: [i32; 3],
++        reuse: &mut Option<ClimateVolume>,
++    ) -> Result<(), SampleError> {
++        let volume = DensityVolume::new(extents, quart_minimum.map(|v| v.wrapping_shl(2)), [4; 3])?;
++        let target_len = volume.size();
++        let out = reuse.get_or_insert_with(|| ClimateVolume {
++            quart_minimum,
++            volume,
++            fields: std::array::from_fn(|_| Vec::with_capacity(target_len)),
++        });
++        out.quart_minimum = quart_minimum;
++        out.volume = volume;
++        for (sampler, field) in self.samplers.iter().zip(&mut out.fields) {
++            field.resize(target_len, 0.);
++            sampler.sample_volume(context, field, volume)?;
++        }
++        Ok(())
++    }
+ }
+ #[derive(Debug)]
+ pub struct ClimateVolume {

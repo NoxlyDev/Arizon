@@ -1,0 +1,16 @@
+diff --git a/launcher/src/switch_page.rs b/launcher/src/switch_page.rs
+index bba96facb9..475b3f0185 100644
+--- a/launcher/src/switch_page.rs
++++ b/launcher/src/switch_page.rs
+@@ -42,9 +42,9 @@ impl Launcher {
+             .iter()
+             .map(|a| {
+                 (
+-                    Player::Microsoft(a.uuid.clone()),
++                    Player::Microsoft(a.key()),
+                     a.name.clone(),
+-                    tr("Microsoft"),
++                    tr(if a.provider == account::Provider::Ely {"Ely.by"} else {"Microsoft"}),
+                 )
+             })
+             .collect();

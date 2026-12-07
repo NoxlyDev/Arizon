@@ -1,0 +1,272 @@
+diff --git a/crates/horizon-client-render/src/environment.rs b/crates/horizon-client-render/src/environment.rs
+index d6f9ab6a29..2693f45125 100644
+--- a/crates/horizon-client-render/src/environment.rs
++++ b/crates/horizon-client-render/src/environment.rs
+@@ -92,17 +92,18 @@ impl Track {
+         }
+         let t = ticks.rem_euclid(period);
+         let (first, last) = (k[0], k[k.len() - 1]);
+-        let mut segments = vec![(last.1, last.0 - period, first.1, first.0)];
+-        for pair in k.windows(2) {
+-            segments.push((pair[0].1, pair[0].0, pair[1].1, pair[1].0));
+-        }
+-        segments.push((last.1, last.0, first.1, first.0 + period));
+-        let segment = segments
+-            .iter()
+-            .find(|s| t < s.3)
+-            .copied()
+-            .unwrap_or(segments[segments.len() - 1]);
+-        let (from, from_t, to, to_t) = segment;
++        let (from, from_t, to, to_t) = if t < first.0 {
++            (last.1, last.0 - period, first.1, first.0)
++        } else {
++            let mut segment = (last.1, last.0, first.1, first.0 + period);
++            for pair in k.windows(2) {
++                if t < pair[1].0 {
++                    segment = (pair[0].1, pair[0].0, pair[1].1, pair[1].0);
++                    break;
++                }
++            }
++            segment
++        };
+         if t <= from_t {
+             return from;
+         }
+@@ -115,10 +116,35 @@ impl Track {
+         std::array::from_fn(|i| from[i] + (to[i] - from[i]) * alpha)
+     }
+ }
++struct ResolvedTracks {
++    sky_color: Option<Track>,
++    fog_color: Option<Track>,
++    sky_light_factor: Option<Track>,
++    sky_light_color: Option<Track>,
++    sun_angle: Option<Track>,
++    moon_angle: Option<Track>,
++    star_angle: Option<Track>,
++    star_brightness: Option<Track>,
++    sunrise_sunset_color: Option<Track>,
++    cloud_color: Option<Track>,
++    sky_light_level: Option<Track>,
++    base_sky_color: [f32; 4],
++    base_fog_color: [f32; 4],
++    base_sky_light_factor: f32,
++    base_sky_light_color: [f32; 4],
++    base_block_light_tint: [f32; 3],
++    base_ambient_light_color: [f32; 3],
++    base_cloud_color: [f32; 4],
++    base_sky_light_level: f32,
++    fog_start: f32,
++    fog_end: f32,
++    cloud_fog_end: f32,
++}
++
+ pub struct Environment {
+     period: i64,
+-    tracks: HashMap<String, Track>,
+     base: HashMap<String, [f32; 4]>,
++    resolved: ResolvedTracks,
+ }
+ #[derive(Clone, Copy, Debug, Default)]
+ pub struct Sky {
+@@ -208,25 +234,41 @@ impl Environment {
+                 base.insert(k.clone(), v);
+             }
+         }
++        let base_or = |name: &str, default: [f32; 4]| base.get(name).copied().unwrap_or(default);
++        let base_three = |name: &str| {
++            let b = base_or(name, [0.0, 0.0, 0.0, 1.0]);
++            [b[0], b[1], b[2]]
++        };
++        let resolved = ResolvedTracks {
++            sky_color: tracks.remove("minecraft:visual/sky_color"),
++            fog_color: tracks.remove("minecraft:visual/fog_color"),
++            sky_light_factor: tracks.remove("minecraft:visual/sky_light_factor"),
++            sky_light_color: tracks.remove("minecraft:visual/sky_light_color"),
++            sun_angle: tracks.remove("minecraft:visual/sun_angle"),
++            moon_angle: tracks.remove("minecraft:visual/moon_angle"),
++            star_angle: tracks.remove("minecraft:visual/star_angle"),
++            star_brightness: tracks.remove("minecraft:visual/star_brightness"),
++            sunrise_sunset_color: tracks.remove("minecraft:visual/sunrise_sunset_color"),
++            cloud_color: tracks.remove("minecraft:visual/cloud_color"),
++            sky_light_level: tracks.remove("minecraft:gameplay/sky_light_level"),
++            base_sky_color: base_or("minecraft:visual/sky_color", [0.0, 0.0, 0.0, 1.0]),
++            base_fog_color: base_or("minecraft:visual/fog_color", [0.0, 0.0, 0.0, 1.0]),
++            base_sky_light_factor: base_or("minecraft:visual/sky_light_factor", [1.0, 0.0, 0.0, 0.0])[0],
++            base_sky_light_color: base_or("minecraft:visual/sky_light_color", [0.0, 0.0, 0.0, 1.0]),
++            base_block_light_tint: base_three("minecraft:visual/block_light_tint"),
++            base_ambient_light_color: base_three("minecraft:visual/ambient_light_color"),
++            base_cloud_color: base_or("minecraft:visual/cloud_color", [0.0; 4]),
++            base_sky_light_level: base_or("minecraft:gameplay/sky_light_level", [1.0, 0.0, 0.0, 0.0])[0],
++            fog_start: base_or("minecraft:visual/fog_start_distance", [0.0; 4])[0],
++            fog_end: base_or("minecraft:visual/fog_end_distance", [1024.0, 0.0, 0.0, 0.0])[0],
++            cloud_fog_end: base_or("minecraft:visual/cloud_fog_end_distance", [2048.0, 0.0, 0.0, 0.0])[0],
++        };
+         Ok(Self {
+             period: timeline["period_ticks"].as_i64().unwrap_or(24000),
+-            tracks,
+             base,
++            resolved,
+         })
+     }
+-    fn value(&self, name: &str, base: [f32; 4], ticks: i64) -> [f32; 4] {
+-        match self.tracks.get(name) {
+-            Some(track) => {
+-                let v = track.sample(ticks, self.period);
+-                if track.multiply {
+-                    std::array::from_fn(|i| base[i] * v[i])
+-                } else {
+-                    v
+-                }
+-            }
+-            None => base,
+-        }
+-    }
+     fn base(&self, name: &str) -> [f32; 4] {
+         self.base.get(name).copied().unwrap_or([0.0, 0.0, 0.0, 1.0])
+     }
+@@ -243,72 +285,53 @@ impl Environment {
+         biome_sky: Option<[f32; 3]>,
+         biome_fog: Option<[f32; 3]>,
+     ) -> Sky {
++        let r = &self.resolved;
++        let period = self.period;
+         let rgb = |c: [f32; 3]| [c[0], c[1], c[2], 1.0];
+-        let v = |name: &str, base: [f32; 4]| self.value(name, base, ticks);
+-        let three = |a: [f32; 4]| [a[0], a[1], a[2]];
+-        let scalar = |name: &str| {
+-            let b = self.base(name);
+-            let b = if self.base.contains_key(name) {
+-                b
+-            } else {
+-                [1.0, 0.0, 0.0, 0.0]
+-            };
+-            let t = self.tracks.get(name);
+-            match t {
+-                Some(t) if t.multiply => b[0] * t.sample(ticks, self.period)[0],
+-                Some(t) => t.sample(ticks, self.period)[0],
+-                None => b[0],
++        let eval = |track: Option<&Track>, base: [f32; 4]| match track {
++            Some(t) => {
++                let v = t.sample(ticks, period);
++                if t.multiply {
++                    std::array::from_fn(|i| base[i] * v[i])
++                } else {
++                    v
++                }
+             }
++            None => base,
+         };
+-        let angle = |name: &str| {
+-            self.tracks
+-                .get(name)
+-                .map_or(0.0, |t| t.sample(ticks, self.period)[0])
++        let scalar = |track: Option<&Track>, base: f32| match track {
++            Some(t) if t.multiply => base * t.sample(ticks, period)[0],
++            Some(t) => t.sample(ticks, period)[0],
++            None => base,
+         };
++        let angle = |track: Option<&Track>| track.map_or(0.0, |t| t.sample(ticks, period)[0]);
++        let three = |a: [f32; 4]| [a[0], a[1], a[2]];
+         Sky {
+-            sky_color: three(v(
+-                "minecraft:visual/sky_color",
+-                biome_sky.map_or_else(|| self.base("minecraft:visual/sky_color"), rgb),
++            sky_color: three(eval(
++                r.sky_color.as_ref(),
++                biome_sky.map_or(r.base_sky_color, rgb),
+             )),
+-            fog_color: three(v(
+-                "minecraft:visual/fog_color",
+-                biome_fog.map_or_else(|| self.base("minecraft:visual/fog_color"), rgb),
++            fog_color: three(eval(
++                r.fog_color.as_ref(),
++                biome_fog.map_or(r.base_fog_color, rgb),
+             )),
+-            sky_light_factor: scalar("minecraft:visual/sky_light_factor"),
+-            sky_light_color: three(v(
+-                "minecraft:visual/sky_light_color",
+-                self.base("minecraft:visual/sky_light_color"),
+-            )),
+-            block_light_tint: three(self.base("minecraft:visual/block_light_tint")),
+-            ambient_light_color: three(self.base("minecraft:visual/ambient_light_color")),
+-            sun_angle: angle("minecraft:visual/sun_angle"),
+-            moon_angle: angle("minecraft:visual/moon_angle"),
+-            star_angle: angle("minecraft:visual/star_angle"),
+-            star_brightness: angle("minecraft:visual/star_brightness"),
+-            sunrise_color: self
+-                .tracks
+-                .get("minecraft:visual/sunrise_sunset_color")
+-                .map_or([0.0; 4], |t| t.sample(ticks, self.period)),
+-            cloud_color: v(
+-                "minecraft:visual/cloud_color",
+-                self.base
+-                    .get("minecraft:visual/cloud_color")
+-                    .copied()
+-                    .unwrap_or([0.0; 4]),
+-            ),
+-            sky_light_level: scalar("minecraft:gameplay/sky_light_level") / 15.0,
+-            fog_start: self
+-                .base
+-                .get("minecraft:visual/fog_start_distance")
+-                .map_or(0.0, |v| v[0]),
+-            fog_end: self
+-                .base
+-                .get("minecraft:visual/fog_end_distance")
+-                .map_or(1024.0, |v| v[0]),
+-            cloud_fog_end: self
+-                .base
+-                .get("minecraft:visual/cloud_fog_end_distance")
+-                .map_or(2048.0, |v| v[0]),
++            sky_light_factor: scalar(r.sky_light_factor.as_ref(), r.base_sky_light_factor),
++            sky_light_color: three(eval(r.sky_light_color.as_ref(), r.base_sky_light_color)),
++            block_light_tint: r.base_block_light_tint,
++            ambient_light_color: r.base_ambient_light_color,
++            sun_angle: angle(r.sun_angle.as_ref()),
++            moon_angle: angle(r.moon_angle.as_ref()),
++            star_angle: angle(r.star_angle.as_ref()),
++            star_brightness: angle(r.star_brightness.as_ref()),
++            sunrise_color: r
++                .sunrise_sunset_color
++                .as_ref()
++                .map_or([0.0; 4], |t| t.sample(ticks, period)),
++            cloud_color: eval(r.cloud_color.as_ref(), r.base_cloud_color),
++            sky_light_level: scalar(r.sky_light_level.as_ref(), r.base_sky_light_level) / 15.0,
++            fog_start: r.fog_start,
++            fog_end: r.fog_end,
++            cloud_fog_end: r.cloud_fog_end,
+         }
+     }
+ }
+@@ -421,4 +444,31 @@ mod tests {
+         assert!(dark(18000, 0.0, 0.0), "clear midnight");
+         assert!(!dark(1000, 0.0, 0.0), "clear morning");
+     }
++
++    #[test]
++    fn track_sample_wraps_across_period_without_allocating() {
++        let track = Track {
++            keyframes: vec![
++                (100, [0.0, 0.0, 0.0, 1.0]),
++                (300, [1.0, 0.5, 0.0, 1.0]),
++                (700, [0.5, 1.0, 1.0, 1.0]),
++            ],
++            easing: Easing::Linear,
++            multiply: false,
++        };
++        // Wrap-around segment: last (700) to first (100 + 1000 = 1100), span 400.
++        // At t = 900 (or -100), midpoint between [0.5, 1.0, 1.0, 1.0] and [0.0, 0.0, 0.0, 1.0].
++        let mid = track.sample(900, 1000);
++        assert!((mid[0] - 0.25).abs() < 1e-6);
++        assert!((mid[1] - 0.5).abs() < 1e-6);
++        assert_eq!(track.sample(-100, 1000), mid);
++        // Wrap-around before first keyframe: t = 0 -> (0 - (-300)) / 400 = 0.75.
++        let before_first = track.sample(0, 1000);
++        assert!((before_first[0] - 0.125).abs() < 1e-6);
++        assert!((before_first[1] - 0.25).abs() < 1e-6);
++        // Interior segment: t = 200 -> midpoint between 100 and 300.
++        let interior = track.sample(200, 1000);
++        assert!((interior[0] - 0.5).abs() < 1e-6);
++        assert!((interior[1] - 0.25).abs() < 1e-6);
++    }
+ }

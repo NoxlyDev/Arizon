@@ -1,0 +1,107 @@
+diff --git a/crates/horizon-protocol/src/chunk.rs b/crates/horizon-protocol/src/chunk.rs
+index f961b1b230..50992c12c3 100644
+--- a/crates/horizon-protocol/src/chunk.rs
++++ b/crates/horizon-protocol/src/chunk.rs
+@@ -94,7 +94,11 @@ impl Paletted {
+             vec![r.varint()?]
+         } else {
+             let n = r.count(1 << bits)?;
+-            (0..n).map(|_| r.varint()).collect::<Result<_>>()?
++            let mut pal = Vec::with_capacity(n);
++            for _ in 0..n {
++                pal.push(r.varint()?);
++            }
++            pal
+         };
+         let data = r.fixed_longs(storage_len(bits, strategy.entries()))?;
+         Ok(Self {
+@@ -137,18 +141,25 @@ impl Paletted {
+         // after use, with the previous value remembered, since neighbouring
+         // blocks repeat.
+         thread_local! {
+-            static INDEX: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
++            static SCRATCH: std::cell::RefCell<(Vec<u32>, Vec<u32>)> =
++                const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+         }
+-        let max = values.iter().copied().max().unwrap_or(0);
+-        if values.iter().any(|&v| v < 0) || max >= 1 << 20 {
+-            return Self::from_values_slow(values, strategy, global_bits);
++        let mut max = 0i32;
++        for &v in values {
++            if v < 0 || v >= 1 << 20 {
++                return Self::from_values_slow(values, strategy, global_bits);
++            }
++            if v > max {
++                max = v;
++            }
+         }
+         let mut palette: Vec<i32> = Vec::new();
+-        let mut ids: Vec<u32> = Vec::with_capacity(values.len());
+-        INDEX.with_borrow_mut(|index| {
++        SCRATCH.with_borrow_mut(|(index, ids)| {
+             if index.len() <= max as usize {
+                 index.resize(max as usize + 1, u32::MAX);
+             }
++            ids.clear();
++            ids.reserve(values.len());
+             let (mut last, mut last_id) = (-1i32, 0u32);
+             for &v in values {
+                 if v != last {
+@@ -164,8 +175,8 @@ impl Paletted {
+             for &v in &palette {
+                 index[v as usize] = u32::MAX;
+             }
+-        });
+-        Self::from_palette(palette, &ids, strategy, global_bits)
++            Self::from_palette(palette, ids, strategy, global_bits)
++        })
+     }
+ 
+     /// `from_values` from what it finds first: the distinct values in
+@@ -279,7 +290,11 @@ pub struct Heightmaps;
+ impl Codec<Vec<(i32, Vec<i64>)>> for Heightmaps {
+     fn read(r: &mut Reader) -> Result<Vec<(i32, Vec<i64>)>> {
+         let n = r.count(16)?;
+-        (0..n).map(|_| Ok((r.varint()?, r.long_array()?))).collect()
++        let mut out = Vec::with_capacity(n);
++        for _ in 0..n {
++            out.push((r.varint()?, r.long_array()?));
++        }
++        Ok(out)
+     }
+     fn write(v: &Vec<(i32, Vec<i64>)>, w: &mut Writer) {
+         w.varint(v.len() as i32);
+@@ -301,12 +316,16 @@ impl ChunkData {
+     /// Decode `count` sections from the buffer.
+     pub fn sections(&self, count: usize, block_bits: u8, biome_bits: u8) -> Result<Vec<Section>> {
+         let mut r = Reader::new(&self.buffer);
+-        (0..count)
+-            .map(|_| Section::read(&mut r, block_bits, biome_bits))
+-            .collect()
++        let mut out = Vec::with_capacity(count);
++        for _ in 0..count {
++            out.push(Section::read(&mut r, block_bits, biome_bits)?);
++        }
++        Ok(out)
+     }
+     pub fn from_sections(sections: &[Section]) -> Vec<u8> {
+-        let mut w = Writer::new();
++        let mut w = Writer {
++            data: Vec::with_capacity(sections.len() * 2048),
++        };
+         for s in sections {
+             s.write(&mut w);
+         }
+@@ -318,7 +337,11 @@ pub struct Layers;
+ impl Codec<Vec<Vec<u8>>> for Layers {
+     fn read(r: &mut Reader) -> Result<Vec<Vec<u8>>> {
+         let n = r.count(r.remaining())?;
+-        (0..n).map(|_| r.byte_array(2048)).collect()
++        let mut out = Vec::with_capacity(n.min(64));
++        for _ in 0..n {
++            out.push(r.byte_array(2048)?);
++        }
++        Ok(out)
+     }
+     fn write(v: &Vec<Vec<u8>>, w: &mut Writer) {
+         w.varint(v.len() as i32);

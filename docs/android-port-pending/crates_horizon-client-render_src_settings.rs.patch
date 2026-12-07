@@ -1,0 +1,119 @@
+diff --git a/crates/horizon-client-render/src/settings.rs b/crates/horizon-client-render/src/settings.rs
+index c251a54f61..1881f61b60 100644
+--- a/crates/horizon-client-render/src/settings.rs
++++ b/crates/horizon-client-render/src/settings.rs
+@@ -195,6 +195,8 @@ pub struct Settings {
+     pub video_modes: Vec<crate::window::VideoMode>,
+     /// Controller settings (`horizon-controller.txt`, Horizon's own).
+     pub controller: crate::gamepad::PadSettings,
++    pub touch: crate::touch::Settings,
++    pub keypad: crate::keypad::Settings,
+     /// Horizon's optional extras (`horizon-extras.txt`), all off by default.
+     pub extras: crate::extras::Extras,
+     /// The Horizon mods turned on (`horizon-mods.txt`), all off by default.
+@@ -284,6 +286,8 @@ impl Default for Settings {
+             startup_api: Default::default(),
+             video_modes: Vec::new(),
+             controller: Default::default(),
++            touch: Default::default(),
++            keypad: Default::default(),
+             extras: Default::default(),
+             mods: Default::default(),
+             shader_packs: Vec::new(),
+@@ -345,10 +349,14 @@ impl Settings {
+             .parent()
+             .map(crate::mod_list::ModList::load)
+             .unwrap_or_default();
++        let keypad = crate::keypad::Settings::load(&path.with_file_name("horizon-keypad.json"));
++        let touch = crate::touch::Settings::load_from(&path.with_file_name("horizon-touch.json"));
+         let settings = match fs::read(path) {
+             Ok(bytes) => Self {
+                 horizon,
+                 controller,
++                touch,
++                keypad,
+                 extras,
+                 mods,
+                 ..Self::parse(&String::from_utf8_lossy(&bytes))
+@@ -356,6 +364,8 @@ impl Settings {
+             Err(_) => Self {
+                 horizon,
+                 controller,
++                touch,
++                keypad,
+                 extras,
+                 mods,
+                 ..Self::default()
+@@ -468,6 +478,8 @@ impl Settings {
+             startup_api: Default::default(),
+             video_modes: Vec::new(),
+             controller: Default::default(),
++            touch: Default::default(),
++            keypad: Default::default(),
+             extras: Default::default(),
+             mods: Default::default(),
+             shader_packs: Vec::new(),
+@@ -631,7 +643,10 @@ impl Settings {
+         let mut file = self.to_file();
+         file.set_text(key, value)?;
+         Ok(Self {
++            keypad: self.keypad.clone(),
+             horizon: self.horizon.clone(),
++            #[cfg(target_os = "android")]
++            touch: self.touch.clone(),
+             controller: self.controller.clone(),
+             extras: self.extras.clone(),
+             mods: self.mods.clone(),
+@@ -649,6 +664,9 @@ impl Settings {
+         if let Some(dir) = path.parent() {
+             self.horizon.save(dir);
+             self.controller.save(dir);
++            let _ = self.keypad.save(&dir.join("horizon-keypad.json"));
++            #[cfg(target_os = "android")]
++            let _ = self.touch.save_to(&dir.join("horizon-touch.json"));
+             self.extras.save(dir);
+             self.mods.save(dir);
+         }
+@@ -720,6 +738,7 @@ pub enum Opt {
+     Volume(usize),
+     SoundDevice,
+     GuiScale,
++    DebugGuiScale,
+     ViewBobbing,
+     Gamma,
+     MaxFps,
+@@ -792,6 +811,34 @@ pub enum Opt {
+     ForceUnicode,
+     JapaneseGlyphs,
+     /// Horizon's controller settings (`horizon-controller.txt`).
++    TouchMode,
++    TouchAnalog,
++    TouchCircleSize,
++    TouchAttackSide,
++    TouchHorizontalMargin,
++    TouchVerticalMargin,
++    TouchSensitivity,
++    TouchSensitivityHorizontal,
++    TouchSensitivityVertical,
++    TouchOffhand,
++    TouchShield,
++    TouchButtonScale,
++    TouchInteract,
++    TouchLeftHand,
++    TouchSprintButton,
++    TouchSprintToggle,
++    TouchInventoryControls,
++    TouchMouseSensitivity,
++    TouchCrosshairGestures,
++    TouchAttackButtonLook,
++    TouchDynamicJoystick,
++    TouchDynamicAreaX,
++    TouchDynamicAreaY,
++    AndroidGyroscope,
++    AndroidGyroSensitivity,
++    AndroidInputMode,
++    TouchSwapJumpSneak,
++    TouchAutoSprint,
+     PadEnabled,
+     PadVibration,
+     PadAdaptiveTriggers,

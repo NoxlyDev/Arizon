@@ -548,6 +548,23 @@ impl<'w> BlockCollisionWorld for SceneCollisions<'w, '_> {
     fn missing_chunks_stay_missing(&self) -> bool {
         true
     }
+    fn section_is_empty(&mut self, chunk: Self::Chunk, section_y: i32) -> io::Result<bool> {
+        let blocks = usize::try_from(section_y - (chunk.min_y() >> 4))
+            .ok()
+            .and_then(|s| chunk.sections.get(s))
+            .map(|section| &section.blocks);
+        Ok(blocks.is_some_and(|blocks| {
+            !blocks.is_global()
+                && !blocks.maybe_has(|v| {
+                    self.binding
+                        .collision_block(BlockStateId(v))
+                        .map_or(true, |block| !block.empty_shape)
+                })
+        }))
+    }
+    fn missing_chunks_stay_missing(&self) -> bool {
+        true
+    }
     fn is_suffocating(
         &mut self,
         _: Self::Chunk,

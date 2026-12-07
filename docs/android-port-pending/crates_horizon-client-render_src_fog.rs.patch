@@ -1,0 +1,60 @@
+diff --git a/crates/horizon-client-render/src/fog.rs b/crates/horizon-client-render/src/fog.rs
+index 1bd769001a..0f399f9da8 100644
+--- a/crates/horizon-client-render/src/fog.rs
++++ b/crates/horizon-client-render/src/fog.rs
+@@ -145,26 +145,33 @@ pub fn fog_type(world: &World, facts: &BlockFacts, camera: [f64; 3], forward: [f
+             p[2].floor() as i32,
+         ]
+     };
+-    let b = block(camera);
+-    if let Some((Fluid::Water, h)) = camera_fluid_height(world, facts, b)
+-        && camera[1] < f64::from(b[1]) + h
++    let cam_b = block(camera);
++    let cam_state = world.block(cam_b[0], cam_b[1], cam_b[2]);
++    let cam_fluid = camera_fluid_height(world, facts, cam_b);
++    if let Some((Fluid::Water, h)) = cam_fluid
++        && camera[1] < f64::from(cam_b[1]) + h
+     {
+         return FogType::Water;
+     }
+-    for p in [
+-        [
+-            camera[0] + forward[0] * 0.05,
+-            camera[1] + forward[1] * 0.05,
+-            camera[2] + forward[2] * 0.05,
+-        ],
+-        camera,
++    let ahead = [
++        camera[0] + forward[0] * 0.05,
++        camera[1] + forward[1] * 0.05,
++        camera[2] + forward[2] * 0.05,
++    ];
++    let ahead_b = block(ahead);
++    for (p, b, cached) in [
++        (ahead, ahead_b, (ahead_b == cam_b).then_some((cam_state, cam_fluid))),
++        (camera, cam_b, Some((cam_state, cam_fluid))),
+     ] {
+-        let b = block(p);
+-        match camera_fluid_height(world, facts, b) {
++        let (state, fluid) = match cached {
++            Some(c) => c,
++            None => (world.block(b[0], b[1], b[2]), camera_fluid_height(world, facts, b)),
++        };
++        match fluid {
+             Some((Fluid::Lava, h)) if p[1] <= f64::from(b[1]) + h => return FogType::Lava,
+             Some((Fluid::Lava, _)) => {}
+             _ => {
+-                if &*facts.get(world.block(b[0], b[1], b[2])).name == "minecraft:powder_snow" {
++                if &*facts.get(state).name == "minecraft:powder_snow" {
+                     return FogType::PowderSnow;
+                 }
+             }
+@@ -284,7 +291,7 @@ pub fn setup_fog(tables: &FogTables, state: &FogState, input: &FogInputs) -> Fog
+     } else {
+         input.night_vision
+     };
+-    if color.iter().all(|&c| c != 0.0) {
++    if brighten > 0.0 && color.iter().all(|&c| c != 0.0) {
+         let scale = 1.0 / color[0].max(color[1]).max(color[2]);
+         color = color.map(|c| c + (c * scale - c) * brighten);
+     }

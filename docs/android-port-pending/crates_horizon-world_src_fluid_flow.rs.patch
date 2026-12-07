@@ -1,0 +1,28 @@
+diff --git a/crates/horizon-world/src/fluid_flow.rs b/crates/horizon-world/src/fluid_flow.rs
+index 272a51dae2..d9a4154541 100644
+--- a/crates/horizon-world/src/fluid_flow.rs
++++ b/crates/horizon-world/src/fluid_flow.rs
+@@ -23,6 +23,7 @@ pub trait FluidFlowWorld {
+ }
+ /// Native wall test reads both block and fluid before any early return. The
+ /// supplied face is the scan direction, rather than its opposite.
++#[inline]
+ pub fn solid_face<W: FluidFlowWorld>(
+     world: &mut W,
+     kind: FluidKind,
+@@ -42,6 +43,7 @@ pub fn solid_face<W: FluidFlowWorld>(
+     }
+     world.is_face_sturdy(block, position, direction)
+ }
++#[inline]
+ fn affects_flow(kind: FluidKind, neighbor: FluidState) -> bool {
+     neighbor.kind() == FluidKind::Empty || neighbor.kind().same_family(kind)
+ }
+@@ -53,6 +55,7 @@ const HORIZONTAL: [Direction; 4] = [
+ ];
+ /// The height differences and directional products round as f32 before being
+ /// accumulated in f64. Falling currents normalize before and after the Y push.
++#[inline]
+ pub fn flow_at<W: FluidFlowWorld>(
+     world: &mut W,
+     state: FluidState,
