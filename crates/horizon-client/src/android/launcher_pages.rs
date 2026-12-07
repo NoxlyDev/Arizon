@@ -1624,21 +1624,28 @@ impl Launcher {
                 let narrow_play = content_w < 360.0;
                 let v_gap = if short_h { 8.0 } else { 10.0 };
                 let total_avail_h = (h - card_y - bottom_reserve).clamp(220.0, 560.0);
+                // Landscape: a taller hero, the info cards in the middle and the archive
+                // notice as a slim strip at the bottom. Narrow portrait keeps the stacked order.
                 let notice_h = if narrow_play {
                     88.0
                 } else if compact {
-                    52.0
+                    40.0
                 } else {
-                    50.0
+                    36.0
                 };
                 let hero_h = if narrow_play {
                     152.0
                 } else {
-                    ((total_avail_h - notice_h - v_gap) * 0.44).clamp(96.0, 140.0)
+                    ((total_avail_h - notice_h - v_gap * 2.0) * 0.50).clamp(104.0, 172.0)
                 };
-                let notice_y = card_y + hero_h + v_gap;
-                let bento_y = notice_y + notice_h + v_gap;
                 let bento_h = (total_avail_h - hero_h - notice_h - v_gap * 2.0).max(94.0);
+                let (notice_y, bento_y) = if narrow_play {
+                    let ny = card_y + hero_h + v_gap;
+                    (ny, ny + notice_h + v_gap)
+                } else {
+                    let by = card_y + hero_h + v_gap;
+                    (by + bento_h + v_gap, by)
+                };
 
                 // Mandatory Archive & Migration Notice: Horizon Android -> Diamond Launcher + Discord CTA
                 ui.rounded(content_x, notice_y, content_w, notice_h, 8.0, mc_diamond_soft());
@@ -1649,35 +1656,55 @@ impl Launcher {
                         (content_w - 24.0).max(80.0),
                     )
                 } else {
-                    let disc_w = (content_w * 0.30).clamp(112.0, 140.0);
+                    let disc_w = (content_w * 0.24).clamp(96.0, 124.0);
                     (
                         [
-                            content_x + content_w - disc_w - 8.0,
-                            notice_y + 5.0,
+                            content_x + content_w - disc_w - 6.0,
+                            notice_y + 4.0,
                             disc_w,
-                            notice_h - 10.0,
+                            notice_h - 8.0,
                         ],
                         (content_w - disc_w - 28.0).max(80.0),
                     )
                 };
-                ui.text_clipped(
-                    Face::SemiBold,
-                    if compact { 11.2 } else { 12.2 },
-                    content_x + 12.0,
-                    notice_y + 6.0,
-                    text_w,
-                    mc_diamond_accent(),
-                    "ARCHIVING SOON • MOVING TO DIAMOND LAUNCHER",
-                );
-                ui.text_clipped(
-                    Face::Regular,
-                    if compact { 10.8 } else { 11.4 },
-                    content_x + 12.0,
-                    notice_y + 23.0,
-                    text_w,
-                    my3_text(),
-                    "Horizon Android will soon be archived and replaced by Diamond Launcher.",
-                );
+                if narrow_play {
+                    ui.text_clipped(
+                        Face::SemiBold,
+                        11.2,
+                        content_x + 12.0,
+                        notice_y + 6.0,
+                        text_w,
+                        mc_diamond_accent(),
+                        "ARCHIVING SOON • MOVING TO DIAMOND LAUNCHER",
+                    );
+                    ui.text_clipped(
+                        Face::Regular,
+                        10.8,
+                        content_x + 12.0,
+                        notice_y + 23.0,
+                        text_w,
+                        my3_text(),
+                        "Horizon Android will soon be archived and replaced by Diamond Launcher.",
+                    );
+                } else {
+                    ui.rounded(
+                        content_x + 12.0,
+                        notice_y + notice_h * 0.5 - 3.0,
+                        6.0,
+                        6.0,
+                        3.0,
+                        mc_diamond_accent(),
+                    );
+                    ui.text_clipped(
+                        Face::Medium,
+                        if compact { 10.8 } else { 11.6 },
+                        content_x + 26.0,
+                        notice_y + (notice_h - 14.0) * 0.5,
+                        (text_w - 14.0).max(60.0),
+                        my3_text(),
+                        "Archiving soon: Horizon Android is moving to Diamond Launcher.",
+                    );
+                }
                 ui.rounded(disc_r[0], disc_r[1], disc_r[2], disc_r[3], 6.0, my3_accent());
                 ui.stroke_rounded(
                     disc_r[0],
@@ -1723,19 +1750,19 @@ impl Launcher {
                 } else if compact {
                     (content_w * 0.48).clamp(168.0, 240.0)
                 } else {
-                    (content_w * 0.44).clamp(248.0, 316.0)
+                    (content_w * 0.46).clamp(264.0, 340.0)
                 };
                 let split_x = if narrow_play {
                     content_x + 16.0
                 } else {
                     content_x + content_w - split_total_w - 16.0
                 };
+                let split_h = if narrow_play || compact { 44.0 } else { 54.0 };
                 let split_y = if narrow_play {
                     card_y + 68.0
                 } else {
-                    card_y + 14.0
+                    card_y + (hero_h - split_h) * 0.5
                 };
-                let split_h = 44.0;
 
                 if is_launching && installed {
                     ui.rounded(split_x, split_y, split_total_w, split_h, 12.0, my3_accent_soft());
@@ -1792,7 +1819,7 @@ impl Launcher {
                 };
                 let hero_title = ui.fit_text(
                     Face::SemiBold,
-                    20.5,
+                    if narrow_play || compact { 20.5 } else { 23.0 },
                     if installed {
                         "Ready to play"
                     } else if compact {
@@ -1804,7 +1831,7 @@ impl Launcher {
                 );
                 ui.text(
                     Face::SemiBold,
-                    20.5,
+                    if narrow_play || compact { 20.5 } else { 23.0 },
                     content_x + 74.0,
                     card_y + 12.0,
                     my3_text(),
@@ -1824,7 +1851,7 @@ impl Launcher {
                     Face::Regular,
                     12.5,
                     content_x + 74.0,
-                    card_y + 38.0,
+                    card_y + if narrow_play || compact { 38.0 } else { 42.0 },
                     my3_muted(),
                     &hero_sub,
                 );
@@ -1862,7 +1889,12 @@ impl Launcher {
                 ] {
                     let cw_chip = (ui.measure(Face::SemiBold, 11.2, lbl) + 36.0)
                         .clamp(96.0, (content_w - 32.0) * 0.46);
-                    if chip_x + cw_chip > content_x + content_w - 12.0 {
+                    let chip_limit = if narrow_play {
+                        content_x + content_w - 12.0
+                    } else {
+                        split_x - 12.0
+                    };
+                    if chip_x + cw_chip > chip_limit {
                         break;
                     }
                     let cr = [chip_x, chip_y, cw_chip, 28.0];
